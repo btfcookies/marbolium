@@ -26,14 +26,15 @@ const Sfx = (function () {
     get on() { return on; },
     toggle() { on = !on; localStorage.setItem('marbolium-mute', on ? '0' : '1'); if (on) this.click(); return on; },
     unlock() { ctx(); },
-    // marble impact: v = impact speed (px/s), peg = hit an obstacle
+    // marble impact: v = impact speed (px/s), peg = what was hit (1 ball, 2 prop outline, 0 track)
     bounce(v, peg) {
       if (!on) return;
       const now = performance.now();
       if (now - last < 45) return;
       last = now;
       const vol = Math.min(0.45, 0.08 + v / 1200);
-      if (peg) { tone(1100, 520, 0.09, vol, 'triangle'); tone(1650, 780, 0.06, vol * 0.5, 'sine'); }
+      if (peg === 1) { tone(1100, 520, 0.09, vol, 'triangle'); tone(1650, 780, 0.06, vol * 0.5, 'sine'); }
+      else if (peg === 2) tone(640 + v * 0.2, 220, 0.08, vol, 'triangle');
       else tone(420 + v * 0.25, 140, 0.11, vol, 'sine');
     },
     click() { tone(700, 1100, 0.05, 0.12, 'triangle'); },

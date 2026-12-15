@@ -8,7 +8,6 @@
   const REVEAL_DELAY = 150, REVEAL_MS = 1800, REVEAL_HOLD = 450;
   const INK = '#e6fbff', MUTE = '#6f8bb0', LINE = '#1d4a73', BG = '#06101f';
   const CYAN = '#3ef0ff', PINK = '#ff4fd8', MARBLE = '#ffffff';
-  const TRACK = '#4aa8ff', TRACK_LIGHT = '#2c6fb0';
   const TAG = { g: '#5dff9a', y: '#ffd23f', x: '#ff4f6d' };
   const PIXEL = '"Press Start 2P", monospace', TERM = '"VT323", monospace';
   const PX = 2;   // design units per canvas pixel; the stage renders at W/PX x H/PX and is upscaled unsmoothed
@@ -278,17 +277,162 @@
     }
     c.fillStyle = MARBLE; c.beginPath(); c.arc(p.x, p.y, r || R, 0, 7); c.fill();
   }
-  function track(c, level, w, color) {
-    c.strokeStyle = color; c.lineWidth = w; c.lineCap = 'round';
-    for (const [a, b, x, y] of level.segs) { c.beginPath(); c.moveTo(a, b); c.lineTo(x, y); c.stroke(); }
-    c.fillStyle = color;
-    for (const p of level.pegs) { c.beginPath(); c.arc(p.x, p.y, p.r, 0, 7); c.fill(); }
+  // ---------- obstacles ----------
+  // Everything the marble touches except the marble itself: ramps, props and the receptacle. Each is drawn in its own
+  // colour: a tinted body, a solid outline where the marble collides, and (on the stage only) fine detail on top.
+  // Props are drawn at their anchor (bottom centre), mirrored when f = -1.
+  let K = 1;   // opacity of the whole layer; thumbnails are a touch dimmer
+  const poly = (c, a) => { c.beginPath(); c.moveTo(a[0], a[1]); for (let i = 2; i < a.length; i += 2) c.lineTo(a[i], a[i + 1]); c.stroke(); };
+  const arc = (c, x, y, r, a0, a1) => { c.beginPath(); c.arc(x, y, r, a0 == null ? 0 : a0, a1 == null ? 7 : a1); c.stroke(); };
+  const dot = (c, x, y, r) => { c.beginPath(); c.arc(x, y, r, 0, 7); c.fill(); };
+  const curve = (c, x0, y0, cx, cy, x1, y1) => { c.beginPath(); c.moveTo(x0, y0); c.quadraticCurveTo(cx, cy, x1, y1); c.stroke(); };
+  const ink = (c, col, w, a) => { c.strokeStyle = c.fillStyle = col; c.lineWidth = w == null ? 2 : w; c.globalAlpha = K * (a == null ? 0.9 : a); };
+
+  const WOOD = '#d9894b', METAL = '#8fa6c4', GREEN = '#5dff9a';
+  // Outline colour per polyline (index into Sim.PROPS[k].lines, last one repeats) and per ball.
+  const STYLE = {
+    apple:   { balls: ['#ff4f6d'] },
+    tennis:  { balls: ['#d4ff3a'] },
+    golf:    { balls: ['#f2f7ff'] },
+    cherry:  { balls: ['#ff2e63'] },
+    duck:    { lines: ['#ff8a1f'], balls: ['#ffd23f'] },
+    can:     { lines: ['#3ef0ff'] },
+    books:   { lines: ['#ff4fd8', GREEN, '#ffb02e'] },
+    cheese:  { lines: ['#ffd23f'] },
+    toaster: { lines: ['#b8c7e0', '#ffb02e', '#ffb02e', METAL], balls: ['#ff4fd8'] },
+    bench:   { lines: [WOOD, WOOD, METAL, METAL] },
+  };
+  const ART = {
+    apple(c) {
+      ink(c, '#c98a4b', 3, 1); curve(c, 0, -49, 1, -55, 6, -60);
+      ink(c, GREEN, 3, 1); c.beginPath(); c.moveTo(3, -56); c.quadraticCurveTo(12, -68, 24, -60); c.quadraticCurveTo(14, -50, 3, -56); c.fill(); c.stroke();
+      ink(c, '#ffd0d8', 2, 0.8); arc(c, 0, -25, 15, 3.4, 4.4);
+    },
+    tennis(c) {
+      c.beginPath(); c.arc(0, -22, 18, 0, 7); c.clip();
+      ink(c, '#f4ffd0', 2, 0.9); arc(c, -26, -22, 21, -1.2, 1.2); arc(c, 26, -22, 21, Math.PI - 1.2, Math.PI + 1.2);
+    },
+    golf(c) { ink(c, '#9fb4d0', 2, 1); for (const [x, y] of [[-4, -18], [3, -19], [-1, -11], [6, -12], [-7, -10]]) dot(c, x, y, 1.6); },
+    cherry(c) {
+      ink(c, GREEN, 2, 1); curve(c, 0, -17, 2, -28, 11, -34);
+      c.beginPath(); c.moveTo(11, -34); c.quadraticCurveTo(16, -42, 24, -37); c.quadraticCurveTo(18, -31, 11, -34); c.fill(); c.stroke();
+      ink(c, '#ffd0d8', 2, 0.9); dot(c, -3, -12, 1.5);
+    },
+    duck(c) { ink(c, '#06101f', 2, 1); dot(c, 23, -66, 2.2); ink(c, '#ff9f1f', 2, 1); arc(c, -4, -27, 13, 0.2, 2.2); },
+    can(c) {
+      ink(c, '#e6fbff', 2, 0.9); poly(c, [-22, -76, 22, -76]); poly(c, [-22, -62, 22, -62]); poly(c, [-22, -14, 22, -14]);
+      ink(c, '#ff4fd8', 3, 1); curve(c, -14, -42, -7, -54, 0, -42); curve(c, 0, -42, 7, -30, 14, -42);
+    },
+    books(c) {
+      ink(c, '#e6fbff', 2, 0.85);
+      for (const l of Sim.PROPS.books.lines) {
+        const xl = l[0], yb = l[1], yt = l[3], xr = l[4], ym = (yb + yt) / 2;
+        poly(c, [xl + 5, yb - 3, xl + 5, yt + 3]); poly(c, [xl + 10, ym, xr, ym]);
+      }
+    },
+    toaster(c) {
+      ink(c, '#6f8bb0', 2, 1); poly(c, [-88, -12, 88, -12]); poly(c, [78, -100, 78, -64]);
+      ink(c, '#ff4fd8', 2, 1); arc(c, -60, -62, 9); arc(c, -60, -62, 3);
+      // the toast's inner crust: each slice outline shrunk toward its middle
+      ink(c, '#c26a1a', 2, 1);
+      [1, 2].forEach((i) => {
+        const l = Sim.PROPS.toaster.lines[i], cx = i === 1 ? -28 : 28, a = [];
+        for (let j = 0; j < l.length; j += 2) a.push(cx + (l[j] - cx) * 0.7, -134 + (l[j + 1] + 134) * 0.7);
+        poly(c, a);
+      });
+    },
+    bench(c) { ink(c, '#8a4f24', 2, 1); poly(c, [-90, -48, 90, -48]); poly(c, [84, -60, 106, -158]); },
+    cheese(c) { ink(c, '#c98a1f', 2, 1); arc(c, 22, -12, 5); arc(c, -14, -6, 3); arc(c, 46, -24, 4); },
+  };
+
+  function drawProp(c, p, w, fine) {
+    const P = Sim.PROPS[p.k], S = STYLE[p.k], lines = P.lines || [], balls = P.balls || [];
+    c.save(); c.translate(p.x, p.y); c.scale(p.f, 1);
+    c.lineCap = c.lineJoin = 'round';
+    lines.forEach((l, i) => {
+      const col = S.lines[Math.min(i, S.lines.length - 1)];
+      c.beginPath(); c.moveTo(l[0], l[1]);
+      for (let j = 2; j < l.length; j += 2) c.lineTo(l[j], l[j + 1]);
+      ink(c, col, w, 0.4); c.fill();
+      ink(c, col, w, 1); c.stroke();
+    });
+    balls.forEach(([x, y, r], i) => {
+      const col = S.balls[Math.min(i, S.balls.length - 1)];
+      if (fine) { ink(c, col, w, 0.45); dot(c, x, y, r); ink(c, col, w, 1); arc(c, x, y, r - w / 2); } else { ink(c, col, w, 1); dot(c, x, y, r); }
+    });
+    if (fine) ART[p.k](c);
+    c.restore();
+  }
+
+  // A ramp dressed as a ruler (tick marks) or a plank (grain); the body hangs 16 units under the rolling surface.
+  const RAMP = { ruler: '#ffd23f', plank: WOOD };
+  function drawRamp(c, kind, i, seg, w, fine) {
+    const [x1, y1, x2, y2] = seg, col = RAMP[kind];
+    c.save(); c.lineCap = c.lineJoin = 'round';
+    if (fine) {
+      const L = Math.hypot(x2 - x1, y2 - y1), ux = (x2 - x1) / L, uy = (y2 - y1) / L;
+      const s = ux >= 0 ? 1 : -1, nx = -uy * s, ny = ux * s;
+      const body = [x1, y1, x1 + nx * 16, y1 + ny * 16, x2 + nx * 16, y2 + ny * 16, x2, y2];
+      c.beginPath(); c.moveTo(body[0], body[1]); for (let j = 2; j < 8; j += 2) c.lineTo(body[j], body[j + 1]);
+      ink(c, col, 2, 0.22); c.fill();
+      ink(c, col, 2, 0.7); poly(c, body);
+      if (kind === 'ruler') {
+        ink(c, col, 2, 0.9);
+        for (let d = 10, k = 1; d < L - 6; d += 8, k++) {
+          const bx = x1 + ux * d + nx * 3, by = y1 + uy * d + ny * 3, len = k % 5 === 0 ? 9 : 5;
+          poly(c, [bx, by, bx + nx * len, by + ny * len]);
+        }
+      } else {
+        ink(c, '#f0b27a', 2, 0.8);
+        for (let d = 14 + ((i * 23) % 17); d < L - 30; d += 38) {
+          poly(c, [x1 + ux * d + nx * 7, y1 + uy * d + ny * 7, x1 + ux * (d + 16) + nx * 7, y1 + uy * (d + 16) + ny * 7]);
+          poly(c, [x1 + ux * (d + 12) + nx * 11, y1 + uy * (d + 12) + ny * 11, x1 + ux * (d + 24) + nx * 11, y1 + uy * (d + 24) + ny * 11]);
+        }
+      }
+    }
+    ink(c, col, w, 1); poly(c, seg);
+    c.restore();
+  }
+
+  // The receptacle at the bottom: a cereal bowl, a mug with a handle, or a flowerpot.
+  const GOAL = { bowl: ['#5dff9a', '#c8ffe0'], mug: ['#ff7a45', '#ffd9c4'], pot: ['#e0663f', '#ffc2a8'] };
+  function drawGoal(c, g, segs, w, fine) {
+    const [col, light] = GOAL[g.kind], cx = (g.x1 + g.x2) / 2, hw = (g.x2 - g.x1) / 2;
+    c.save(); c.lineCap = c.lineJoin = 'round';
+    c.beginPath(); c.moveTo(segs[0][0], segs[0][1]); c.lineTo(segs[0][2], segs[0][3]); c.lineTo(segs[1][2], segs[1][3]); c.lineTo(segs[2][2], segs[2][3]);
+    ink(c, col, w, 0.22); c.fill();
+    ink(c, col, w, 1); for (const s of segs) poly(c, s);
+    if (fine) {
+      if (g.kind === 'mug') {
+        ink(c, light, 2, 0.8); poly(c, [cx - hw, 428, cx + hw, 428]); poly(c, [cx - hw, 470, cx + hw, 470]);
+        const a0 = g.f > 0 ? -Math.PI / 2 : Math.PI / 2;
+        ink(c, col, 6, 1); arc(c, cx + g.f * (hw + 3), 456, 14, a0, a0 + Math.PI);
+      } else if (g.kind === 'pot') {
+        ink(c, light, 2, 0.8);
+        poly(c, [cx - hw - 19, 440, cx - hw - 19, 447, cx - hw - 12, 447]); poly(c, [cx + hw + 19, 440, cx + hw + 19, 447, cx + hw + 12, 447]);
+        poly(c, [cx - hw - 11, 453, cx + hw + 11, 453]);
+      } else {
+        ink(c, light, 2, 0.8);
+        poly(c, [cx - hw - 25, 450, cx + hw + 25, 450]); poly(c, [cx - hw + 6, 488, cx - hw + 6, 494, cx + hw - 6, 494, cx + hw - 6, 488]);
+      }
+    }
+    c.restore();
+  }
+
+  // `fine` (stage-size strokes) adds detail; thick strokes (thumbnails, share image) stay solid shapes.
+  function track(c, level, w, alpha) {
+    const fine = w <= 8;
+    K = alpha;
+    level.skin.forEach((s, i) => drawRamp(c, s, i, level.segs[i], w, fine));
+    for (const p of level.props) drawProp(c, p, w, fine);
+    drawGoal(c, level.goal, level.segs.slice(-3), w, fine);
+    c.globalAlpha = 1;
   }
   const thin = (arr) => arr.filter((_, k) => k % 6 === 0);
 
   function frame(now) {
     ctx.clearRect(0, 0, W, H);
-    track(ctx, lv, 6, TRACK);
+    track(ctx, lv, 6, 1);
     const m15 = marbleAt(iPrev);
 
     if (S.phase === 'intro') {
@@ -343,7 +487,7 @@
     c.save();
     c.beginPath(); c.rect(0, 0, W, H); c.clip();
     c.fillStyle = BG; c.fillRect(0, 0, W, H);
-    track(c, d.lv, 6 * k, TRACK_LIGHT);
+    track(c, d.lv, 6 * k, 0.85);
     tagged(c, g, 1e9, 0.5, 3.5 * k);
     line(c, thin(d.trace).concat([d.trace[d.trace.length - 1]]), INK, 1.8 * k, 0.9);
     marble(c, d.trace[d.iPrev], false, R * Math.min(k, 2));
