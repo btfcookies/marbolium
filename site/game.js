@@ -10,7 +10,7 @@
   const INK = '#173a73', MUTE = '#5d7ba6', LINE = '#b9cde6', BG = '#fbfdff';
   const ACCENT = '#2563d9';
   const TAG = { g: '#14915a', y: '#e0a000', x: '#d6403f' };
-  const FONT = 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace';
+  const FONT = '"Architects Daughter", "Bradley Hand", "Segoe Print", cursive';
   const dprNow = () => Math.min(window.devicePixelRatio || 1, 3);
 
   const $ = (id) => document.getElementById(id);
@@ -686,16 +686,16 @@
     c.lineWidth = 1.5; c.strokeRect(36, 36, cw - 72, ch - 72);
 
     c.textBaseline = 'alphabetic';
-    c.textAlign = 'left'; c.fillStyle = INK; c.font = '700 52px ' + FONT;
+    c.textAlign = 'left'; c.fillStyle = INK; c.font = '400 52px ' + FONT;
     c.fillText('Marbolium', pad + 24 + 44, 124);
     marble(c, { x: pad + 24 + 16, y: 106 }, false, 16);
-    c.textAlign = 'right'; c.fillStyle = MUTE; c.font = '600 40px ' + FONT;
+    c.textAlign = 'right'; c.fillStyle = MUTE; c.font = '400 40px ' + FONT;
     c.fillText(new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }), cw - pad - 24, 122);
 
     const total = pct(avg()) + '%';
-    c.textAlign = 'center'; c.fillStyle = INK; c.font = '700 200px ' + FONT;
+    c.textAlign = 'center'; c.fillStyle = INK; c.font = '400 200px ' + FONT;
     c.fillText(total, cw / 2, 400);
-    c.fillStyle = MUTE; c.font = '600 44px ' + FONT;
+    c.fillStyle = MUTE; c.font = '400 44px ' + FONT;
     c.fillText('Average accuracy', cw / 2, 468);
 
     roundRect(c, pad + 24, 504, cw - (pad + 24) * 2, 4, 2); c.fillStyle = LINE; c.fill();
@@ -707,12 +707,12 @@
       c.translate(x0, y); c.scale(tw / W, tw / W); drawThumb(c, i, 2.8); c.restore();
       roundRect(c, x0, y, tw, th, 0); c.strokeStyle = INK; c.lineWidth = 3; c.stroke();
       c.textAlign = 'left';
-      c.fillStyle = MUTE; c.font = '600 38px ' + FONT; c.fillText('Level ' + (i + 1), 488 + 24, y + 50);
-      c.fillStyle = INK; c.font = '700 48px ' + FONT; c.fillText(LEVELS[i].name, 488 + 24, y + 112);
-      c.fillStyle = TAG.g; c.font = '700 80px ' + FONT; c.fillText(pct(g.score) + '%', 488 + 24, y + 200);
+      c.fillStyle = MUTE; c.font = '400 38px ' + FONT; c.fillText('Level ' + (i + 1), 488 + 24, y + 50);
+      c.fillStyle = INK; c.font = '400 48px ' + FONT; c.fillText(LEVELS[i].name, 488 + 24, y + 112);
+      c.fillStyle = TAG.g; c.font = '400 80px ' + FONT; c.fillText(pct(g.score) + '%', 488 + 24, y + 200);
     });
 
-    c.textAlign = 'center'; c.fillStyle = MUTE; c.font = '600 44px ' + FONT;
+    c.textAlign = 'center'; c.fillStyle = MUTE; c.font = '400 44px ' + FONT;
     c.fillText('Can you beat it?', cw / 2, ch - 72);
     return out;
   }

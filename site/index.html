@@ -6,8 +6,9 @@
 <meta name="theme-color" content="#f4f8fd">
 <title>Marbolium</title>
 <style>
+  @font-face{font-family:"Architects Daughter";src:url(fonts/architects-daughter.woff2) format("woff2");font-display:swap}
   :root{
-    --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+    --hand:"Architects Daughter","Bradley Hand","Segoe Print","Comic Sans MS",cursive;
     --paper:#f4f8fd;--sheet:#fbfdff;--ink:#173a73;--mute:#5d7ba6;--line:#b9cde6;
     --grid:rgba(37,99,217,.09);--grid2:rgba(37,99,217,.2);
     --accent:#2563d9;--accent-hi:#1b4fb8;--red:#d6403f;--green:#14915a;
@@ -15,15 +16,16 @@
   }
   *{box-sizing:border-box}
   html,body{height:100%;margin:0}
-  body{font:14px/1.5 var(--mono);color:var(--ink);display:flex;flex-direction:column;align-items:center;-webkit-user-select:none;user-select:none;min-height:100%;
+  body{font:16px/1.5 var(--hand);color:var(--ink);display:flex;flex-direction:column;align-items:center;-webkit-user-select:none;user-select:none;min-height:100%;
     background-color:var(--paper);
     background-image:linear-gradient(var(--grid2) 1px,transparent 1px),linear-gradient(90deg,var(--grid2) 1px,transparent 1px),linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);
     background-size:100px 100px,100px 100px,20px 20px,20px 20px;background-attachment:fixed}
   header{width:100%;max-width:900px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px 16px;padding:18px 24px 10px}
-  h1{display:flex;align-items:center;gap:12px;font-size:17px;line-height:1;font-weight:700;letter-spacing:.22em;text-transform:uppercase;margin:0}
-  /* datum symbol: circle with crosshair */
-  h1::before{content:"";width:18px;height:18px;border-radius:50%;border:1.5px solid var(--ink);
-    background:linear-gradient(var(--ink),var(--ink)) center/1.5px 26px no-repeat,linear-gradient(var(--ink),var(--ink)) center/26px 1.5px no-repeat;background-clip:border-box}
+  h1{position:relative;display:flex;align-items:center;gap:10px;font-size:30px;line-height:1;letter-spacing:.02em;margin:0;font-weight:400}
+  h1 .mark{flex:none;color:var(--ink)}
+  h1 .ul{position:absolute;left:46px;bottom:-10px;width:calc(100% - 46px);height:8px;fill:none;stroke:var(--ink);stroke-width:1.6;stroke-linecap:round;overflow:visible}
+  /* hand-drawn feel: wobble the edges and speckle the ink like pencil on paper (stage excluded: it holds the canvas) */
+  header,#bar,#hint,.card{filter:url(#rough)}
   main{width:100%;max-width:900px;padding:14px 24px 24px;display:flex;flex-direction:column;gap:16px;flex:1}
   /* the drawing sheet: double border, scale ruler on the top and left edges, grid aligned to the 25-unit board cells */
   #stage{position:relative;width:100%;aspect-ratio:8/5;background-color:var(--sheet);overflow:hidden;
@@ -35,10 +37,10 @@
       repeating-linear-gradient(0deg,var(--ink) 0 1px,transparent 1px 5%) left/7px 100% no-repeat}
   #stage::after{content:"";position:absolute;inset:9px;border:1px solid rgba(23,58,115,.5);pointer-events:none}
   canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:crosshair}
-  #hint{height:64px;display:flex;align-items:center;justify-content:center;color:var(--mute);font-size:13px;font-weight:500;letter-spacing:.14em;text-transform:uppercase;text-align:center}
-  #hint.score{font-size:42px;font-weight:700;letter-spacing:0;line-height:1;color:var(--ink);font-variant-numeric:tabular-nums}
+  #hint{height:64px;display:flex;align-items:center;justify-content:center;color:var(--mute);font-size:16px;letter-spacing:.14em;text-transform:uppercase;text-align:center}
+  #hint.score{font-size:42px;letter-spacing:0;line-height:1;color:var(--ink);font-variant-numeric:tabular-nums}
   #bar{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
-  button{font:600 12px/1 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--ink);background:var(--sheet);border:1.5px solid var(--ink);border-radius:0;padding:13px 18px;cursor:pointer;
+  button{font:14px/1 var(--hand);letter-spacing:.08em;text-transform:uppercase;color:var(--ink);background:var(--sheet);border:1.5px solid var(--ink);border-radius:0;padding:13px 18px;cursor:pointer;
     transition:background .15s,color .15s,transform .15s var(--ease),opacity .15s;-webkit-tap-highlight-color:transparent}
   button:hover:not(:disabled){background:var(--ink);color:var(--sheet)}
   button:active:not(:disabled){transform:translateY(1px)}
@@ -47,7 +49,7 @@
   button.go:hover:not(:disabled){background:var(--accent-hi);border-color:var(--accent-hi);color:#fff}
   button:disabled{opacity:.4;cursor:default}
   button.on,button.on:hover:not(:disabled){background:var(--ink);color:var(--sheet)}
-  button.sm{padding:9px 12px;font-size:11px}
+  button.sm{padding:9px 12px;font-size:13px}
   .tools{display:flex;gap:8px}
   #help{min-width:34px;padding-left:0;padding-right:0}
   button.sm.off{color:var(--mute);border-color:var(--mute)}
@@ -55,10 +57,10 @@
   .overlay.on{display:grid}
   .card{background:var(--sheet);border:2px solid var(--ink);outline:1px solid var(--ink);outline-offset:4px;padding:30px 28px;width:min(88vw,400px);text-align:center;
     box-shadow:10px 10px 0 4px rgba(23,58,115,.14)}
-  .card h2{margin:0 0 22px;padding-bottom:12px;border-bottom:1px solid var(--ink);font-size:15px;line-height:1.2;font-weight:700;letter-spacing:.2em;text-transform:uppercase}
+  .card h2{margin:0 0 22px;padding-bottom:12px;border-bottom:1px solid var(--ink);font-size:19px;line-height:1.2;letter-spacing:.14em;text-transform:uppercase}
   .card ol{list-style:none;margin:0 0 26px;padding:0;text-align:left;display:flex;flex-direction:column;gap:16px}
-  .card li{display:flex;gap:14px;align-items:center;font-size:14px}
-  #lvl{display:flex;align-items:center;gap:12px;font-size:12px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--mute)}
+  .card li{display:flex;gap:14px;align-items:center;font-size:18px}
+  #lvl{display:flex;align-items:center;gap:12px;font-size:15px;letter-spacing:.08em;text-transform:uppercase;color:var(--mute)}
   .dots{display:flex;gap:6px}
   .dots i{display:block;width:11px;height:11px;border:1.5px solid var(--ink);background:transparent;transition:background .3s}
   .dots i.done{background:var(--ink)}
@@ -70,19 +72,19 @@
   .overlay.on .card{animation:rise .4s var(--ease)}
   .card.res{width:min(92vw,460px);padding:26px 22px 22px;margin:auto}
   .card.res .rows{gap:8px;margin-bottom:18px}
-  .eyebrow{margin:0 0 8px;font-size:11px;line-height:1;font-weight:700;letter-spacing:.24em;text-transform:uppercase;color:var(--accent)}
-  .avg{font-size:56px;line-height:1;font-weight:700;font-variant-numeric:tabular-nums;color:var(--ink)}
-  .sub{margin:10px 0 18px;color:var(--mute);font-size:12px;letter-spacing:.14em;text-transform:uppercase}
+  .eyebrow{margin:0 0 8px;font-size:14px;line-height:1;letter-spacing:.16em;text-transform:uppercase;color:var(--accent)}
+  .avg{font-size:60px;line-height:1;font-variant-numeric:tabular-nums;color:var(--ink)}
+  .sub{margin:10px 0 18px;color:var(--mute);font-size:15px;letter-spacing:.1em;text-transform:uppercase}
   .rows{display:flex;flex-direction:column;gap:12px;margin-bottom:22px;text-align:left}
   .row{display:flex;align-items:center;gap:14px}
   .row canvas{position:static;flex:none;width:112px;height:70px;cursor:default;background:var(--sheet);border:1.5px solid var(--ink)}
-  .meta{flex:1;min-width:0;font-size:13px;font-weight:600}
-  .meta b{font-weight:700;color:var(--ink);white-space:nowrap}
-  .meta span{display:block;color:var(--mute);font-size:12px;font-weight:500}
+  .meta{flex:1;min-width:0;font-size:16px;}
+  .meta b{color:var(--ink);white-space:nowrap}
+  .meta span{display:block;color:var(--mute);font-size:14px;}
   .meter{height:6px;background:var(--line);margin-top:8px;overflow:hidden}
   .meter i{display:block;height:100%;width:0;background:var(--green)}
-  .pc{flex:none;width:64px;text-align:right;font-size:19px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--green)}
-  .rank{height:20px;margin:-4px 0 18px;font-size:13px;line-height:20px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:var(--red);opacity:0}
+  .pc{flex:none;width:64px;text-align:right;font-size:23px;font-variant-numeric:tabular-nums;color:var(--green)}
+  .rank{height:20px;margin:-4px 0 18px;font-size:16px;line-height:20px;letter-spacing:.12em;text-transform:uppercase;color:var(--red);opacity:0}
   .rank.show{opacity:1;animation:stamp .6s var(--ease)}
   @keyframes stamp{0%{transform:scale(1.8);opacity:0}100%{transform:scale(1);opacity:1}}
   .avg{transition:color .6s,text-shadow .6s}
@@ -94,13 +96,34 @@
   #fx{pointer-events:none;cursor:default}
   .acts{display:flex;gap:10px}
   .acts button{flex:1}
-  .n{flex:none;width:28px;height:28px;border-radius:50%;border:1.5px solid var(--ink);color:var(--ink);display:grid;place-items:center;font-size:13px;font-weight:700}
+  .n{flex:none;width:28px;height:28px;border-radius:50%;border:1.5px solid var(--ink);color:var(--ink);display:grid;place-items:center;font-size:16px;}
   @media (prefers-reduced-motion:reduce){.dots i.cur,#hint.pop,.overlay.on .card,.rank.show,.avg.pop,.pc.done,.card.res.flash{animation:none}button{transition:none}}
-  @media (max-width:520px){header{padding:14px 16px 8px}main{padding:12px 16px 20px}#hint.score{font-size:34px}.avg{font-size:44px}h1{font-size:14px;letter-spacing:.16em}}
+  @media (max-width:520px){header{padding:14px 16px 8px}main{padding:12px 16px 20px}#hint.score{font-size:34px}.avg{font-size:44px}h1{font-size:24px}h1 .mark{width:30px;height:30px}h1 .ul{left:40px;width:calc(100% - 40px)}}
 </style>
 </head>
 <body>
-<header><h1>Marbolium</h1><div id="lvl"><span id="lname"></span><span class="dots"><i></i><i></i><i></i><i></i><i></i></span></div><div class="tools"><button id="mute" class="sm" title="Sound">Sound on</button><button id="help" class="sm" title="How to play" aria-label="How to play">?</button></div></header>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs>
+  <filter id="rough" x="-2%" y="-8%" width="104%" height="116%" color-interpolation-filters="sRGB">
+    <feTurbulence type="fractalNoise" baseFrequency="0.035" numOctaves="2" seed="3" result="warp"/>
+    <feDisplacementMap in="SourceGraphic" in2="warp" scale="2.4" xChannelSelector="R" yChannelSelector="G" result="bent"/>
+    <feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="1" seed="8" result="grain"/>
+    <feColorMatrix in="grain" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  2.6 0 0 0 -.2" result="tooth"/>
+    <feComposite in="bent" in2="tooth" operator="in"/>
+  </filter>
+  <clipPath id="mk"><circle cx="18" cy="18" r="12.5"/></clipPath>
+</defs></svg>
+<header><h1><svg class="mark" viewBox="0 0 36 36" width="36" height="36" aria-hidden="true">
+  <g clip-path="url(#mk)" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" opacity=".85">
+    <path d="M-2 22L22 -2M-2 28L28 -2M-2 34L34 -2M2 38L38 2M8 38L38 8M14 38L38 14M20 38L38 20"/>
+    <path d="M10 2L38 30M16 2L38 24M22 2L38 18M28 2L38 12"/>
+  </g>
+  <ellipse cx="13" cy="12.5" rx="4.2" ry="3" fill="#f4f8fd" transform="rotate(-35 13 12.5)"/>
+  <path d="M18.2 5.4C25 5.2 30.7 10.9 30.5 17.9 30.3 24.9 24.7 30.6 17.8 30.5 11 30.4 5.4 24.7 5.5 17.8 5.6 11.2 10.8 5.8 17.6 5.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>
+  <path d="M19.2 6.2C25.4 7 30 12.6 29.7 18.7 29.5 24.9 24 29.9 18.3 29.8" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" opacity=".6"/>
+</svg><span>Marbolium</span><svg class="ul" viewBox="0 0 160 8" preserveAspectRatio="none" aria-hidden="true">
+  <path d="M1 5C30 1.5 60 6.5 95 3.2S145 4 159 2" vector-effect="non-scaling-stroke"/>
+  <path d="M10 7C50 5 100 7.2 150 5.4" vector-effect="non-scaling-stroke" opacity=".5"/>
+</svg></h1><div id="lvl"><span id="lname"></span><span class="dots"><i></i><i></i><i></i><i></i><i></i></span></div><div class="tools"><button id="mute" class="sm" title="Sound">Sound on</button><button id="help" class="sm" title="How to play" aria-label="How to play">?</button></div></header>
 <main>
   <div id="stage"><canvas id="c"></canvas></div>
   <div id="hint"></div>
