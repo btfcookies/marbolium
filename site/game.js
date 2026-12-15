@@ -6,10 +6,11 @@
   const LEVELS = Sim.dailyLevels(DAY);
   const TOL = 9, NEAR = 28, STEP = 5, ERASE_R = 18;
   const REVEAL_DELAY = 150, REVEAL_MS = 1800, REVEAL_HOLD = 450;
-  const INK = '#f3f4ff', MUTE = '#8d93c0', LINE = '#2c3263', BG = '#141836';
-  const ACCENT = '#7c8cff', PINK = '#ff6b9d';
-  const TAG = { g: '#4ade9a', y: '#ffc857', x: '#ff6b7a' };
-  const FONT = 'ui-rounded, "SF Pro Rounded", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+  // Blueprint palette: blue ink on pale drafting paper; only the graded line uses signal colours.
+  const INK = '#173a73', MUTE = '#5d7ba6', LINE = '#b9cde6', BG = '#fbfdff';
+  const ACCENT = '#2563d9';
+  const TAG = { g: '#14915a', y: '#e0a000', x: '#d6403f' };
+  const FONT = 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace';
   const dprNow = () => Math.min(window.devicePixelRatio || 1, 3);
 
   const $ = (id) => document.getElementById(id);
@@ -264,11 +265,77 @@
     const l = pts[pts.length - 1];
     c.lineTo(l.x, l.y);
   }
-  function line(c, pts, color, w, alpha) {
+  // ---------- pencil ----------
+  // Strokes use a grainy pattern (a tile of speckled alpha in the pencil's colour) so they read as graphite or
+  // coloured pencil on paper rather than flat vector lines.
+  const penCache = {};
+  function pen(c, color) {
+    let p = penCache[color];
+    if (!p) {
+      const N = 96, t = document.createElement('canvas'); t.width = t.height = N;
+      const x = t.getContext('2d'), im = x.createImageData(N, N), rgb = parseInt(color.slice(1), 16);
+      for (let i = 0; i < im.data.length; i += 4) {
+        im.data[i] = rgb >> 16; im.data[i + 1] = (rgb >> 8) & 255; im.data[i + 2] = rgb & 255;
+        im.data[i + 3] = Math.random() < 0.16 ? 0 : 140 + Math.random() * 115;   // paper tooth: speckles the pencil skipped
+      }
+      x.putImageData(im, 0, 0);
+      p = penCache[color] = c.createPattern(t, 'repeat');
+    }
+    return p;
+  }
+  const hash = (n) => { const s = Math.sin(n * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); };
+  const circ = (x, y, r, n) => {
+    const a = [];
+    for (let i = 0; i <= n; i++) { const t = i / n * 2 * Math.PI; a.push(x + r * Math.cos(t), y + r * Math.sin(t)); }
+    return a;
+  };
+  // A hand-drawn stroke through the flat polyline `a`: resampled about every 16 units, each sample nudged by stable
+  // seeded noise (so it never shimmers between frames), and traced twice, a firm pass and a thinner lighter one.
+  // The caller sets strokeStyle. `closed`: the last point rejoins the first.
+  function sketch(c, a, w, seed, closed) {
+    const amp = 0.4 + w * 0.14, step = 16 * Math.max(1, w / 6);
+    c.lineCap = c.lineJoin = 'round';
+    for (let pass = 0; pass < 2; pass++) {
+      c.lineWidth = pass ? Math.max(1, w * 0.45) : w;
+      c.globalAlpha = K * (pass ? 0.6 : 0.92);
+      let k = seed + pass * 977;
+      const jit = () => (hash(k++) - 0.5) * 2 * amp;
+      const fx = a[0] + jit(), fy = a[1] + jit();
+      c.beginPath(); c.moveTo(fx, fy);
+      for (let i = 0; i + 3 < a.length; i += 2) {
+        const x0 = a[i], y0 = a[i + 1], x1 = a[i + 2], y1 = a[i + 3];
+        const n = Math.max(1, Math.round(Math.hypot(x1 - x0, y1 - y0) / step));
+        for (let s = 1; s <= n; s++) {
+          if (closed && i + 4 >= a.length && s === n) c.lineTo(fx, fy);
+          else c.lineTo(x0 + (x1 - x0) * s / n + jit(), y0 + (y1 - y0) * s / n + jit());
+        }
+      }
+      c.stroke();
+    }
+  }
+  // Parallel diagonal strokes covering the box: '/' for dir > 0, '\' otherwise. Caller strokes the path.
+  function hatchLines(c, x0, y0, x1, y1, gap, dir) {
+    const h = y1 - y0;
+    c.beginPath();
+    for (let d = x0 - h; d < x1; d += gap) {
+      if (dir > 0) { c.moveTo(d, y1); c.lineTo(d + h, y0); } else { c.moveTo(d, y0); c.lineTo(d + h, y1); }
+    }
+  }
+  const GRAPH = '#22262d';
+  function line(c, pts, color, w, alpha, dash) {
     if (pts.length < 2) return;
-    c.globalAlpha = alpha == null ? 1 : alpha;
-    c.strokeStyle = color; c.lineWidth = w; c.lineCap = c.lineJoin = 'round';
-    c.beginPath(); trail(c, pts); c.stroke(); c.globalAlpha = 1;
+    const a = alpha == null ? 1 : alpha;
+    c.strokeStyle = pen(c, color); c.lineCap = c.lineJoin = 'round';
+    if (dash) c.setLineDash(dash);
+    c.globalAlpha = a; c.lineWidth = w;
+    c.beginPath(); trail(c, pts); c.stroke();
+    // a thinner, lighter second pass nudged aside, like going over the line twice
+    c.save(); c.translate(w * 0.12 + 0.4, w * 0.1 + 0.3);
+    c.globalAlpha = a * 0.55; c.lineWidth = Math.max(1, w * 0.45);
+    c.beginPath(); trail(c, pts); c.stroke();
+    c.restore();
+    c.globalAlpha = 1;
+    if (dash) c.setLineDash([]);
   }
   // The player's line, one smooth stroke per run of equally graded points.
   function tagged(c, g, upto, alpha, w) {
@@ -288,75 +355,100 @@
       c.strokeStyle = ACCENT; c.globalAlpha = 1 - k; c.lineWidth = 3;
       c.beginPath(); c.arc(p.x, p.y, R + 4 + k * 22, 0, 7); c.stroke(); c.globalAlpha = 1;
     }
-    const g = c.createRadialGradient(p.x - r * 0.35, p.y - r * 0.4, r * 0.1, p.x, p.y, r);
-    g.addColorStop(0, '#ffffff'); g.addColorStop(1, '#c9d0ff');
-    c.fillStyle = g; c.beginPath(); c.arc(p.x, p.y, r, 0, 7); c.fill();
+    // A pencil sphere: paper-white disc, dense cross-hatching, a lifted highlight, and a sketched outline.
+    const poly = circ(p.x, p.y, r, 20);
+    c.save(); outline(c, poly); c.clip();
+    c.fillStyle = '#f8fbff'; c.fill();
+    c.strokeStyle = pen(c, GRAPH); c.lineCap = 'butt'; c.lineWidth = Math.max(1, r / 9);
+    c.globalAlpha = 0.85; hatchLines(c, p.x - r, p.y - r, p.x + r, p.y + r, r * 0.32, 1); c.stroke();
+    c.globalAlpha = 0.7; hatchLines(c, p.x - r, p.y - r, p.x + r, p.y + r, r * 0.32, -1); c.stroke();
+    const g = c.createRadialGradient(p.x - r * 0.35, p.y - r * 0.4, 0, p.x - r * 0.35, p.y - r * 0.4, r * 0.55);
+    g.addColorStop(0, 'rgba(251,253,255,1)'); g.addColorStop(1, 'rgba(251,253,255,0)');
+    c.globalAlpha = 1; c.fillStyle = g; c.fillRect(p.x - r, p.y - r, 2 * r, 2 * r);
+    c.restore();
+    const k0 = K; K = 1;
+    c.strokeStyle = pen(c, GRAPH); sketch(c, poly, Math.max(1.5, r / 6), 7, true);
+    K = k0; c.globalAlpha = 1;
   }
   // ---------- obstacles ----------
   // Everything the marble touches except the marble itself: ramps, props and the receptacle. Each is a flat shape in its
   // own colour: a soft tinted body and a solid outline exactly where the marble collides.
   // Props are drawn at their anchor (bottom centre), mirrored when f = -1.
   let K = 1;   // opacity of the whole layer; thumbnails are a touch dimmer
-  const dot = (c, x, y, r) => { c.beginPath(); c.arc(x, y, r, 0, 7); c.fill(); };
-  const ink = (c, col, a) => { c.strokeStyle = c.fillStyle = col; c.globalAlpha = K * a; };
   const outline = (c, a) => { c.beginPath(); c.moveTo(a[0], a[1]); for (let i = 2; i < a.length; i += 2) c.lineTo(a[i], a[i + 1]); };
+  // Pencil shading: diagonal hatching clipped to the closed polygon `poly` (f scales it with the stroke width).
+  function shade(c, poly, col, f, cross) {
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (let i = 0; i < poly.length; i += 2) {
+      x0 = Math.min(x0, poly[i]); x1 = Math.max(x1, poly[i]); y0 = Math.min(y0, poly[i + 1]); y1 = Math.max(y1, poly[i + 1]);
+    }
+    c.save(); outline(c, poly); c.clip();
+    c.strokeStyle = pen(c, col); c.lineCap = 'butt'; c.lineWidth = 1.2 * f; c.globalAlpha = K * 0.75;
+    hatchLines(c, x0, y0, x1, y1, 5 * f, 1); c.stroke();
+    if (cross) { hatchLines(c, x0, y0, x1, y1, 5 * f, -1); c.stroke(); }
+    c.restore();
+  }
 
-  const WOOD = '#e59a5f', METAL = '#9aa6d6', GREEN = '#4ade9a';
+  const B1 = '#22262d', B2 = '#3d434d', B3 = '#5b6370', B4 = '#8a919d';   // graphite grades, dark to light
   // Colour per polyline (index into Sim.PROPS[k].lines, last one repeats) and per ball.
   const STYLE = {
-    apple:   { balls: ['#ff6b7a'] },
-    tennis:  { balls: ['#d3f26a'] },
-    golf:    { balls: ['#f1f5ff'] },
-    cherry:  { balls: ['#ff4d79'] },
-    duck:    { lines: ['#ffa94d'], balls: ['#ffd45e'] },
-    can:     { lines: ['#5ad1ff'] },
-    books:   { lines: ['#ff7ac6', GREEN, '#ffb44d'] },
-    cheese:  { lines: ['#ffd45e'] },
-    toaster: { lines: ['#b8c4ee', '#ffb44d', '#ffb44d', METAL], balls: ['#ff7ac6'] },
-    bench:   { lines: [WOOD, WOOD, METAL, METAL] },
+    apple:   { balls: [B3] },
+    tennis:  { balls: [B3] },
+    golf:    { balls: [B4] },
+    cherry:  { balls: [B2] },
+    duck:    { lines: [B2], balls: [B4] },
+    can:     { lines: [B2] },
+    books:   { lines: [B1, B2, B3] },
+    cheese:  { lines: [B2] },
+    toaster: { lines: [B2, B3, B3, B1], balls: [B4] },
+    bench:   { lines: [B2, B2, B1, B1] },
   };
 
   function drawProp(c, p, w) {
     const P = Sim.PROPS[p.k], S = STYLE[p.k];
     c.save(); c.translate(p.x, p.y); c.scale(p.f, 1);
-    c.lineCap = c.lineJoin = 'round'; c.lineWidth = w;
+    const f = Math.max(1, w / 6), seed = Math.round(p.x * 7 + p.y * 13);
     (P.lines || []).forEach((l, i) => {
       const col = S.lines[Math.min(i, S.lines.length - 1)];
-      outline(c, l);
-      ink(c, col, 0.3); c.fill();
-      ink(c, col, 1); c.stroke();
+      shade(c, l, col, f);
+      c.strokeStyle = pen(c, col); sketch(c, l, w, seed + i * 53);
     });
-    (P.balls || []).forEach(([x, y, r], i) => { ink(c, S.balls[Math.min(i, S.balls.length - 1)], 1); dot(c, x, y, r); });
+    (P.balls || []).forEach(([x, y, r], i) => {
+      const col = S.balls[Math.min(i, S.balls.length - 1)], poly = circ(x, y, r, 18);
+      shade(c, poly, col, f * 0.7, true);
+      c.strokeStyle = pen(c, col); sketch(c, poly, w * 0.6, seed + 400 + i * 53, true);
+    });
     c.restore();
   }
 
   // A ramp is a soft pill hanging 16 units under the rolling surface, topped by the solid surface line.
-  const RAMP = { ruler: '#ffd45e', plank: WOOD };
+  const RAMP = { ruler: B1, plank: B2 };
   function drawRamp(c, kind, seg, w) {
     const [x1, y1, x2, y2] = seg, col = RAMP[kind];
     c.save(); c.lineCap = c.lineJoin = 'round';
     if (w <= 8) {
       const L = Math.hypot(x2 - x1, y2 - y1), ux = (x2 - x1) / L, uy = (y2 - y1) / L, s = ux >= 0 ? 1 : -1;
       const ox = -uy * s * 8, oy = ux * s * 8;   // half the body width, pointing down
-      ink(c, col, 0.24); c.lineWidth = 16;
+      c.strokeStyle = pen(c, col); c.globalAlpha = K * 0.2; c.lineWidth = 16;   // pencil smudge under the surface
       c.beginPath(); c.moveTo(x1 + ox, y1 + oy); c.lineTo(x2 + ox, y2 + oy); c.stroke();
     }
-    ink(c, col, 1); c.lineWidth = w;
-    c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2); c.stroke();
+    c.strokeStyle = pen(c, col);
+    sketch(c, seg, w, Math.round(x1 * 3 + y1 * 5));
     c.restore();
   }
 
   // The receptacle at the bottom: a cereal bowl, a mug with a handle, or a flowerpot.
-  const GOAL = { bowl: '#4ade9a', mug: '#ff8a5c', pot: '#ef7a55' };
+  const GOAL = { bowl: ACCENT, mug: ACCENT, pot: ACCENT };
   function drawGoal(c, g, segs, w) {
     const col = GOAL[g.kind], cx = (g.x1 + g.x2) / 2, hw = (g.x2 - g.x1) / 2;
     c.save(); c.lineCap = c.lineJoin = 'round';
-    outline(c, [segs[0][0], segs[0][1], segs[0][2], segs[0][3], segs[1][2], segs[1][3], segs[2][2], segs[2][3]]);
-    ink(c, col, 0.24); c.fill();
-    ink(c, col, 1); c.lineWidth = w; c.stroke();
+    const poly = [segs[0][0], segs[0][1], segs[0][2], segs[0][3], segs[1][2], segs[1][3], segs[2][2], segs[2][3]];
+    shade(c, poly, col, Math.max(1, w / 6));
+    c.strokeStyle = pen(c, col);
+    sketch(c, poly, w, Math.round(g.x1 * 3));
     if (g.kind === 'mug' && w <= 8) {
       const a0 = g.f > 0 ? -Math.PI / 2 : Math.PI / 2;
-      c.lineWidth = 6; c.beginPath(); c.arc(cx + g.f * (hw + 3), 456, 14, a0, a0 + Math.PI); c.stroke();
+      c.globalAlpha = K * 0.9; c.lineWidth = 6; c.beginPath(); c.arc(cx + g.f * (hw + 3), 456, 14, a0, a0 + Math.PI); c.stroke();
     }
     c.restore();
   }
@@ -370,6 +462,7 @@
     c.globalAlpha = 1;
   }
   const thin = (arr) => arr.filter((_, k) => k % 6 === 0);
+  const DASH = [8, 6];   // the true path is drawn dashed, like a hidden edge on a drawing
 
   function frame(now) {
     ctx.clearRect(0, 0, W, H);
@@ -381,11 +474,11 @@
     } else if (S.phase === 'preview') {
       const i = Math.max(0, Math.min(iPrev, Math.floor((now - S.t0) / 1000 / DT)));
       bumps(lastI, i); lastI = i;
-      line(ctx, thin(trace.slice(0, i + 1)), INK, 2, 0.3);
+      line(ctx, thin(trace.slice(0, i + 1)), INK, 2, 0.45, DASH);
       marble(ctx, marbleAt(i));
       if (i >= iPrev) setPhase('draw');
     } else if (S.phase === 'draw' || S.phase === 'reveal') {
-      line(ctx, thin(trace.slice(0, iPrev + 1)), INK, 2, 0.3);
+      line(ctx, thin(trace.slice(0, iPrev + 1)), INK, 2, 0.45, DASH);
       let upto = 1e9;
       if (S.phase === 'reveal') {
         // One eased progress value drives the drawn line, the percent and the ticks.
@@ -398,7 +491,7 @@
         if (el >= REVEAL_MS + REVEAL_HOLD) setPhase('replay');
       }
       if (S.guess) tagged(ctx, S.guess, upto, 1);
-      line(ctx, S.cur, PINK, 6, 1);
+      line(ctx, S.cur, ACCENT, 6, 1);
       marble(ctx, m15, S.phase === 'draw' && S.cur.length < 2);
       if (S.phase === 'draw' && S.tool === 'erase' && S.hover) {
         ctx.strokeStyle = INK; ctx.globalAlpha = 0.5; ctx.lineWidth = 1.5;
@@ -409,7 +502,7 @@
       const i = over ? trace.length - 1 : Math.max(0, Math.min(trace.length - 1, Math.floor((now - S.t0) / 1000 / DT)));
       if (!over) { bumps(lastI, i); lastI = i; }
       tagged(ctx, S.guess, 1e9, 0.45);
-      line(ctx, thin(trace.slice(0, i + 1)).concat(over ? [trace[i]] : []), INK, 3, 0.6);
+      line(ctx, thin(trace.slice(0, i + 1)).concat(over ? [trace[i]] : []), INK, 3, 0.75, DASH);
       marble(ctx, marbleAt(i));
       if (!over && i >= trace.length - 1) {
         setPhase('over'); Sfx.score(S.guess.score);
@@ -422,15 +515,29 @@
   // ---------- results ----------
   const avg = () => results.reduce((s, g) => s + g.score, 0) / results.length;
 
+  // Graph-paper grid: faint cells with a stronger line every fifth.
+  function grid(c, w, h, step) {
+    c.save(); c.lineWidth = 1;
+    for (let pass = 0; pass < 2; pass++) {
+      c.strokeStyle = pass ? 'rgba(37,99,217,.2)' : 'rgba(37,99,217,.09)';
+      c.beginPath();
+      for (let x = 0, n = 0; x <= w; x += step, n++) if ((n % 5 === 0) === !!pass) { c.moveTo(x, 0); c.lineTo(x, h); }
+      for (let y = 0, n = 0; y <= h; y += step, n++) if ((n % 5 === 0) === !!pass) { c.moveTo(0, y); c.lineTo(w, y); }
+      c.stroke();
+    }
+    c.restore();
+  }
+
   // Finished level i: board, true path, and the player's tagged line.
   function drawThumb(c, i, k) {
     const d = D[i], g = results[i];
     c.save();
     c.beginPath(); c.rect(0, 0, W, H); c.clip();
     c.fillStyle = BG; c.fillRect(0, 0, W, H);
+    grid(c, W, H, 25);
     track(c, d.lv, 6 * k, 0.85);
     tagged(c, g, 1e9, 0.5, 3.5 * k);
-    line(c, thin(d.trace).concat([d.trace[d.trace.length - 1]]), INK, 1.8 * k, 0.9);
+    line(c, thin(d.trace).concat([d.trace[d.trace.length - 1]]), INK, 1.8 * k, 0.9, [DASH[0] * k, DASH[1] * k]);
     marble(c, d.trace[d.iPrev], false, R * Math.min(k, 2));
     c.restore();
   }
@@ -443,7 +550,7 @@
     { min: 50, lv: 1, name: 'Nice!' },
     { min: 0, lv: 0, name: 'Good start' },
   ];
-  const FX_COLORS = ['#7c8cff', '#ff6b9d', '#4ade9a', '#ffc857', '#f3f4ff'];
+  const FX_COLORS = ['#2563d9', '#d6403f', '#14915a', '#e0a000', '#173a73'];
   const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const rnd = (a, b) => a + Math.random() * (b - a);
 
@@ -573,18 +680,20 @@
     const out = document.createElement('canvas');
     out.width = cw; out.height = ch;
     const c = out.getContext('2d');
-    c.fillStyle = '#0f1226'; c.fillRect(0, 0, cw, ch);
-    roundRect(c, 24, 24, cw - 48, ch - 48, 56); c.fillStyle = '#181c3a'; c.fill();
+    c.fillStyle = '#f4f8fd'; c.fillRect(0, 0, cw, ch);
+    grid(c, cw, ch, 60);
+    c.strokeStyle = INK; c.lineWidth = 4; c.strokeRect(24, 24, cw - 48, ch - 48);
+    c.lineWidth = 1.5; c.strokeRect(36, 36, cw - 72, ch - 72);
 
     c.textBaseline = 'alphabetic';
-    c.textAlign = 'left'; c.fillStyle = INK; c.font = '800 52px ' + FONT;
+    c.textAlign = 'left'; c.fillStyle = INK; c.font = '700 52px ' + FONT;
     c.fillText('Marbolium', pad + 24 + 44, 124);
     marble(c, { x: pad + 24 + 16, y: 106 }, false, 16);
     c.textAlign = 'right'; c.fillStyle = MUTE; c.font = '600 40px ' + FONT;
     c.fillText(new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }), cw - pad - 24, 122);
 
     const total = pct(avg()) + '%';
-    c.textAlign = 'center'; c.fillStyle = INK; c.font = '800 200px ' + FONT;
+    c.textAlign = 'center'; c.fillStyle = INK; c.font = '700 200px ' + FONT;
     c.fillText(total, cw / 2, 400);
     c.fillStyle = MUTE; c.font = '600 44px ' + FONT;
     c.fillText('Average accuracy', cw / 2, 468);
@@ -594,13 +703,13 @@
     const tw = 360, th = 225, gap = 25, x0 = pad + 24;
     results.forEach((g, i) => {
       const y = 536 + i * (th + gap);
-      c.save(); roundRect(c, x0, y, tw, th, 28); c.clip();
+      c.save(); roundRect(c, x0, y, tw, th, 0); c.clip();
       c.translate(x0, y); c.scale(tw / W, tw / W); drawThumb(c, i, 2.8); c.restore();
-      roundRect(c, x0, y, tw, th, 28); c.strokeStyle = LINE; c.lineWidth = 3; c.stroke();
+      roundRect(c, x0, y, tw, th, 0); c.strokeStyle = INK; c.lineWidth = 3; c.stroke();
       c.textAlign = 'left';
       c.fillStyle = MUTE; c.font = '600 38px ' + FONT; c.fillText('Level ' + (i + 1), 488 + 24, y + 50);
-      c.fillStyle = INK; c.font = '800 48px ' + FONT; c.fillText(LEVELS[i].name, 488 + 24, y + 112);
-      c.fillStyle = TAG.g; c.font = '800 80px ' + FONT; c.fillText(pct(g.score) + '%', 488 + 24, y + 200);
+      c.fillStyle = INK; c.font = '700 48px ' + FONT; c.fillText(LEVELS[i].name, 488 + 24, y + 112);
+      c.fillStyle = TAG.g; c.font = '700 80px ' + FONT; c.fillText(pct(g.score) + '%', 488 + 24, y + 200);
     });
 
     c.textAlign = 'center'; c.fillStyle = MUTE; c.font = '600 44px ' + FONT;
