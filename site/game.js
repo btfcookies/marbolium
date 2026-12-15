@@ -6,11 +6,11 @@
   const LEVELS = Sim.dailyLevels(DAY);
   const TOL = 9, NEAR = 28, STEP = 5, ERASE_R = 18;
   const REVEAL_DELAY = 150, REVEAL_MS = 1800, REVEAL_HOLD = 450;
-  const INK = '#e6fbff', MUTE = '#6f8bb0', LINE = '#1d4a73', BG = '#06101f';
-  const CYAN = '#3ef0ff', PINK = '#ff4fd8', MARBLE = '#ffffff';
-  const TAG = { g: '#5dff9a', y: '#ffd23f', x: '#ff4f6d' };
-  const PIXEL = '"Press Start 2P", monospace', TERM = '"VT323", monospace';
-  const PX = 2;   // design units per canvas pixel; the stage renders at W/PX x H/PX and is upscaled unsmoothed
+  const INK = '#f3f4ff', MUTE = '#8d93c0', LINE = '#2c3263', BG = '#141836';
+  const ACCENT = '#7c8cff', PINK = '#ff6b9d';
+  const TAG = { g: '#4ade9a', y: '#ffc857', x: '#ff6b7a' };
+  const FONT = 'ui-rounded, "SF Pro Rounded", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+  const dprNow = () => Math.min(window.devicePixelRatio || 1, 3);
 
   const $ = (id) => document.getElementById(id);
   const cv = $('c'), ctx = cv.getContext('2d');
@@ -104,8 +104,9 @@
   // ---------- layout ----------
   let scale = 1;   // CSS pixels per design unit (pointer mapping)
   function fit() {
-    cv.width = Math.round(W / PX); cv.height = Math.round(H / PX);
-    scale = cv.getBoundingClientRect().width / W;
+    const cssW = cv.getBoundingClientRect().width;
+    cv.width = Math.round(cssW * dprNow()); cv.height = Math.round(cssW * dprNow() * H / W);
+    scale = cssW / W;
     ctx.setTransform(cv.width / W, 0, 0, cv.width / W, 0, 0);
   }
   addEventListener('resize', fit);
@@ -254,178 +255,118 @@
 
   // ---------- drawing ----------
   // All helpers take the context so the same art renders on the stage, thumbnails and share image.
+  // Paths are smoothed: quadratic curves through the midpoints of consecutive samples.
+  function trail(c, pts) {
+    c.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length - 1; i++) {
+      c.quadraticCurveTo(pts[i].x, pts[i].y, (pts[i].x + pts[i + 1].x) / 2, (pts[i].y + pts[i + 1].y) / 2);
+    }
+    const l = pts[pts.length - 1];
+    c.lineTo(l.x, l.y);
+  }
   function line(c, pts, color, w, alpha) {
     if (pts.length < 2) return;
     c.globalAlpha = alpha == null ? 1 : alpha;
     c.strokeStyle = color; c.lineWidth = w; c.lineCap = c.lineJoin = 'round';
-    c.beginPath(); c.moveTo(pts[0].x, pts[0].y);
-    for (let i = 1; i < pts.length; i++) c.lineTo(pts[i].x, pts[i].y);
-    c.stroke(); c.globalAlpha = 1;
+    c.beginPath(); trail(c, pts); c.stroke(); c.globalAlpha = 1;
   }
+  // The player's line, one smooth stroke per run of equally graded points.
   function tagged(c, g, upto, alpha, w) {
-    for (let i = 1; i < Math.min(g.pts.length, upto); i++) {
-      c.globalAlpha = alpha; c.strokeStyle = TAG[g.tags[i]]; c.lineWidth = w || 6; c.lineCap = 'round';
-      c.beginPath(); c.moveTo(g.pts[i - 1].x, g.pts[i - 1].y); c.lineTo(g.pts[i].x, g.pts[i].y); c.stroke();
+    const n = Math.min(g.pts.length, upto);
+    for (let i = 1; i < n;) {
+      const t = g.tags[i];
+      let j = i;
+      while (j + 1 < n && g.tags[j + 1] === t) j++;
+      line(c, g.pts.slice(i - 1, j + 1), TAG[t], w || 6, alpha);
+      i = j + 1;
     }
-    c.globalAlpha = 1;
   }
   function marble(c, p, ring, r) {
+    r = r || R;
     if (ring) {
       const k = (performance.now() % 1400) / 1400;
-      c.strokeStyle = CYAN; c.globalAlpha = 1 - k; c.lineWidth = 3;
+      c.strokeStyle = ACCENT; c.globalAlpha = 1 - k; c.lineWidth = 3;
       c.beginPath(); c.arc(p.x, p.y, R + 4 + k * 22, 0, 7); c.stroke(); c.globalAlpha = 1;
     }
-    c.fillStyle = MARBLE; c.beginPath(); c.arc(p.x, p.y, r || R, 0, 7); c.fill();
+    const g = c.createRadialGradient(p.x - r * 0.35, p.y - r * 0.4, r * 0.1, p.x, p.y, r);
+    g.addColorStop(0, '#ffffff'); g.addColorStop(1, '#c9d0ff');
+    c.fillStyle = g; c.beginPath(); c.arc(p.x, p.y, r, 0, 7); c.fill();
   }
   // ---------- obstacles ----------
-  // Everything the marble touches except the marble itself: ramps, props and the receptacle. Each is drawn in its own
-  // colour: a tinted body, a solid outline where the marble collides, and (on the stage only) fine detail on top.
+  // Everything the marble touches except the marble itself: ramps, props and the receptacle. Each is a flat shape in its
+  // own colour: a soft tinted body and a solid outline exactly where the marble collides.
   // Props are drawn at their anchor (bottom centre), mirrored when f = -1.
   let K = 1;   // opacity of the whole layer; thumbnails are a touch dimmer
-  const poly = (c, a) => { c.beginPath(); c.moveTo(a[0], a[1]); for (let i = 2; i < a.length; i += 2) c.lineTo(a[i], a[i + 1]); c.stroke(); };
-  const arc = (c, x, y, r, a0, a1) => { c.beginPath(); c.arc(x, y, r, a0 == null ? 0 : a0, a1 == null ? 7 : a1); c.stroke(); };
   const dot = (c, x, y, r) => { c.beginPath(); c.arc(x, y, r, 0, 7); c.fill(); };
-  const curve = (c, x0, y0, cx, cy, x1, y1) => { c.beginPath(); c.moveTo(x0, y0); c.quadraticCurveTo(cx, cy, x1, y1); c.stroke(); };
-  const ink = (c, col, w, a) => { c.strokeStyle = c.fillStyle = col; c.lineWidth = w == null ? 2 : w; c.globalAlpha = K * (a == null ? 0.9 : a); };
+  const ink = (c, col, a) => { c.strokeStyle = c.fillStyle = col; c.globalAlpha = K * a; };
+  const outline = (c, a) => { c.beginPath(); c.moveTo(a[0], a[1]); for (let i = 2; i < a.length; i += 2) c.lineTo(a[i], a[i + 1]); };
 
-  const WOOD = '#d9894b', METAL = '#8fa6c4', GREEN = '#5dff9a';
-  // Outline colour per polyline (index into Sim.PROPS[k].lines, last one repeats) and per ball.
+  const WOOD = '#e59a5f', METAL = '#9aa6d6', GREEN = '#4ade9a';
+  // Colour per polyline (index into Sim.PROPS[k].lines, last one repeats) and per ball.
   const STYLE = {
-    apple:   { balls: ['#ff4f6d'] },
-    tennis:  { balls: ['#d4ff3a'] },
-    golf:    { balls: ['#f2f7ff'] },
-    cherry:  { balls: ['#ff2e63'] },
-    duck:    { lines: ['#ff8a1f'], balls: ['#ffd23f'] },
-    can:     { lines: ['#3ef0ff'] },
-    books:   { lines: ['#ff4fd8', GREEN, '#ffb02e'] },
-    cheese:  { lines: ['#ffd23f'] },
-    toaster: { lines: ['#b8c7e0', '#ffb02e', '#ffb02e', METAL], balls: ['#ff4fd8'] },
+    apple:   { balls: ['#ff6b7a'] },
+    tennis:  { balls: ['#d3f26a'] },
+    golf:    { balls: ['#f1f5ff'] },
+    cherry:  { balls: ['#ff4d79'] },
+    duck:    { lines: ['#ffa94d'], balls: ['#ffd45e'] },
+    can:     { lines: ['#5ad1ff'] },
+    books:   { lines: ['#ff7ac6', GREEN, '#ffb44d'] },
+    cheese:  { lines: ['#ffd45e'] },
+    toaster: { lines: ['#b8c4ee', '#ffb44d', '#ffb44d', METAL], balls: ['#ff7ac6'] },
     bench:   { lines: [WOOD, WOOD, METAL, METAL] },
   };
-  const ART = {
-    apple(c) {
-      ink(c, '#c98a4b', 3, 1); curve(c, 0, -49, 1, -55, 6, -60);
-      ink(c, GREEN, 3, 1); c.beginPath(); c.moveTo(3, -56); c.quadraticCurveTo(12, -68, 24, -60); c.quadraticCurveTo(14, -50, 3, -56); c.fill(); c.stroke();
-      ink(c, '#ffd0d8', 2, 0.8); arc(c, 0, -25, 15, 3.4, 4.4);
-    },
-    tennis(c) {
-      c.beginPath(); c.arc(0, -22, 18, 0, 7); c.clip();
-      ink(c, '#f4ffd0', 2, 0.9); arc(c, -26, -22, 21, -1.2, 1.2); arc(c, 26, -22, 21, Math.PI - 1.2, Math.PI + 1.2);
-    },
-    golf(c) { ink(c, '#9fb4d0', 2, 1); for (const [x, y] of [[-4, -18], [3, -19], [-1, -11], [6, -12], [-7, -10]]) dot(c, x, y, 1.6); },
-    cherry(c) {
-      ink(c, GREEN, 2, 1); curve(c, 0, -17, 2, -28, 11, -34);
-      c.beginPath(); c.moveTo(11, -34); c.quadraticCurveTo(16, -42, 24, -37); c.quadraticCurveTo(18, -31, 11, -34); c.fill(); c.stroke();
-      ink(c, '#ffd0d8', 2, 0.9); dot(c, -3, -12, 1.5);
-    },
-    duck(c) { ink(c, '#06101f', 2, 1); dot(c, 23, -66, 2.2); ink(c, '#ff9f1f', 2, 1); arc(c, -4, -27, 13, 0.2, 2.2); },
-    can(c) {
-      ink(c, '#e6fbff', 2, 0.9); poly(c, [-22, -76, 22, -76]); poly(c, [-22, -62, 22, -62]); poly(c, [-22, -14, 22, -14]);
-      ink(c, '#ff4fd8', 3, 1); curve(c, -14, -42, -7, -54, 0, -42); curve(c, 0, -42, 7, -30, 14, -42);
-    },
-    books(c) {
-      ink(c, '#e6fbff', 2, 0.85);
-      for (const l of Sim.PROPS.books.lines) {
-        const xl = l[0], yb = l[1], yt = l[3], xr = l[4], ym = (yb + yt) / 2;
-        poly(c, [xl + 5, yb - 3, xl + 5, yt + 3]); poly(c, [xl + 10, ym, xr, ym]);
-      }
-    },
-    toaster(c) {
-      ink(c, '#6f8bb0', 2, 1); poly(c, [-88, -12, 88, -12]); poly(c, [78, -100, 78, -64]);
-      ink(c, '#ff4fd8', 2, 1); arc(c, -60, -62, 9); arc(c, -60, -62, 3);
-      // the toast's inner crust: each slice outline shrunk toward its middle
-      ink(c, '#c26a1a', 2, 1);
-      [1, 2].forEach((i) => {
-        const l = Sim.PROPS.toaster.lines[i], cx = i === 1 ? -28 : 28, a = [];
-        for (let j = 0; j < l.length; j += 2) a.push(cx + (l[j] - cx) * 0.7, -134 + (l[j + 1] + 134) * 0.7);
-        poly(c, a);
-      });
-    },
-    bench(c) { ink(c, '#8a4f24', 2, 1); poly(c, [-90, -48, 90, -48]); poly(c, [84, -60, 106, -158]); },
-    cheese(c) { ink(c, '#c98a1f', 2, 1); arc(c, 22, -12, 5); arc(c, -14, -6, 3); arc(c, 46, -24, 4); },
-  };
 
-  function drawProp(c, p, w, fine) {
-    const P = Sim.PROPS[p.k], S = STYLE[p.k], lines = P.lines || [], balls = P.balls || [];
+  function drawProp(c, p, w) {
+    const P = Sim.PROPS[p.k], S = STYLE[p.k];
     c.save(); c.translate(p.x, p.y); c.scale(p.f, 1);
-    c.lineCap = c.lineJoin = 'round';
-    lines.forEach((l, i) => {
+    c.lineCap = c.lineJoin = 'round'; c.lineWidth = w;
+    (P.lines || []).forEach((l, i) => {
       const col = S.lines[Math.min(i, S.lines.length - 1)];
-      c.beginPath(); c.moveTo(l[0], l[1]);
-      for (let j = 2; j < l.length; j += 2) c.lineTo(l[j], l[j + 1]);
-      ink(c, col, w, 0.4); c.fill();
-      ink(c, col, w, 1); c.stroke();
+      outline(c, l);
+      ink(c, col, 0.3); c.fill();
+      ink(c, col, 1); c.stroke();
     });
-    balls.forEach(([x, y, r], i) => {
-      const col = S.balls[Math.min(i, S.balls.length - 1)];
-      if (fine) { ink(c, col, w, 0.45); dot(c, x, y, r); ink(c, col, w, 1); arc(c, x, y, r - w / 2); } else { ink(c, col, w, 1); dot(c, x, y, r); }
-    });
-    if (fine) ART[p.k](c);
+    (P.balls || []).forEach(([x, y, r], i) => { ink(c, S.balls[Math.min(i, S.balls.length - 1)], 1); dot(c, x, y, r); });
     c.restore();
   }
 
-  // A ramp dressed as a ruler (tick marks) or a plank (grain); the body hangs 16 units under the rolling surface.
-  const RAMP = { ruler: '#ffd23f', plank: WOOD };
-  function drawRamp(c, kind, i, seg, w, fine) {
+  // A ramp is a soft pill hanging 16 units under the rolling surface, topped by the solid surface line.
+  const RAMP = { ruler: '#ffd45e', plank: WOOD };
+  function drawRamp(c, kind, seg, w) {
     const [x1, y1, x2, y2] = seg, col = RAMP[kind];
     c.save(); c.lineCap = c.lineJoin = 'round';
-    if (fine) {
-      const L = Math.hypot(x2 - x1, y2 - y1), ux = (x2 - x1) / L, uy = (y2 - y1) / L;
-      const s = ux >= 0 ? 1 : -1, nx = -uy * s, ny = ux * s;
-      const body = [x1, y1, x1 + nx * 16, y1 + ny * 16, x2 + nx * 16, y2 + ny * 16, x2, y2];
-      c.beginPath(); c.moveTo(body[0], body[1]); for (let j = 2; j < 8; j += 2) c.lineTo(body[j], body[j + 1]);
-      ink(c, col, 2, 0.22); c.fill();
-      ink(c, col, 2, 0.7); poly(c, body);
-      if (kind === 'ruler') {
-        ink(c, col, 2, 0.9);
-        for (let d = 10, k = 1; d < L - 6; d += 8, k++) {
-          const bx = x1 + ux * d + nx * 3, by = y1 + uy * d + ny * 3, len = k % 5 === 0 ? 9 : 5;
-          poly(c, [bx, by, bx + nx * len, by + ny * len]);
-        }
-      } else {
-        ink(c, '#f0b27a', 2, 0.8);
-        for (let d = 14 + ((i * 23) % 17); d < L - 30; d += 38) {
-          poly(c, [x1 + ux * d + nx * 7, y1 + uy * d + ny * 7, x1 + ux * (d + 16) + nx * 7, y1 + uy * (d + 16) + ny * 7]);
-          poly(c, [x1 + ux * (d + 12) + nx * 11, y1 + uy * (d + 12) + ny * 11, x1 + ux * (d + 24) + nx * 11, y1 + uy * (d + 24) + ny * 11]);
-        }
-      }
+    if (w <= 8) {
+      const L = Math.hypot(x2 - x1, y2 - y1), ux = (x2 - x1) / L, uy = (y2 - y1) / L, s = ux >= 0 ? 1 : -1;
+      const ox = -uy * s * 8, oy = ux * s * 8;   // half the body width, pointing down
+      ink(c, col, 0.24); c.lineWidth = 16;
+      c.beginPath(); c.moveTo(x1 + ox, y1 + oy); c.lineTo(x2 + ox, y2 + oy); c.stroke();
     }
-    ink(c, col, w, 1); poly(c, seg);
+    ink(c, col, 1); c.lineWidth = w;
+    c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2); c.stroke();
     c.restore();
   }
 
   // The receptacle at the bottom: a cereal bowl, a mug with a handle, or a flowerpot.
-  const GOAL = { bowl: ['#5dff9a', '#c8ffe0'], mug: ['#ff7a45', '#ffd9c4'], pot: ['#e0663f', '#ffc2a8'] };
-  function drawGoal(c, g, segs, w, fine) {
-    const [col, light] = GOAL[g.kind], cx = (g.x1 + g.x2) / 2, hw = (g.x2 - g.x1) / 2;
+  const GOAL = { bowl: '#4ade9a', mug: '#ff8a5c', pot: '#ef7a55' };
+  function drawGoal(c, g, segs, w) {
+    const col = GOAL[g.kind], cx = (g.x1 + g.x2) / 2, hw = (g.x2 - g.x1) / 2;
     c.save(); c.lineCap = c.lineJoin = 'round';
-    c.beginPath(); c.moveTo(segs[0][0], segs[0][1]); c.lineTo(segs[0][2], segs[0][3]); c.lineTo(segs[1][2], segs[1][3]); c.lineTo(segs[2][2], segs[2][3]);
-    ink(c, col, w, 0.22); c.fill();
-    ink(c, col, w, 1); for (const s of segs) poly(c, s);
-    if (fine) {
-      if (g.kind === 'mug') {
-        ink(c, light, 2, 0.8); poly(c, [cx - hw, 428, cx + hw, 428]); poly(c, [cx - hw, 470, cx + hw, 470]);
-        const a0 = g.f > 0 ? -Math.PI / 2 : Math.PI / 2;
-        ink(c, col, 6, 1); arc(c, cx + g.f * (hw + 3), 456, 14, a0, a0 + Math.PI);
-      } else if (g.kind === 'pot') {
-        ink(c, light, 2, 0.8);
-        poly(c, [cx - hw - 19, 440, cx - hw - 19, 447, cx - hw - 12, 447]); poly(c, [cx + hw + 19, 440, cx + hw + 19, 447, cx + hw + 12, 447]);
-        poly(c, [cx - hw - 11, 453, cx + hw + 11, 453]);
-      } else {
-        ink(c, light, 2, 0.8);
-        poly(c, [cx - hw - 25, 450, cx + hw + 25, 450]); poly(c, [cx - hw + 6, 488, cx - hw + 6, 494, cx + hw - 6, 494, cx + hw - 6, 488]);
-      }
+    outline(c, [segs[0][0], segs[0][1], segs[0][2], segs[0][3], segs[1][2], segs[1][3], segs[2][2], segs[2][3]]);
+    ink(c, col, 0.24); c.fill();
+    ink(c, col, 1); c.lineWidth = w; c.stroke();
+    if (g.kind === 'mug' && w <= 8) {
+      const a0 = g.f > 0 ? -Math.PI / 2 : Math.PI / 2;
+      c.lineWidth = 6; c.beginPath(); c.arc(cx + g.f * (hw + 3), 456, 14, a0, a0 + Math.PI); c.stroke();
     }
     c.restore();
   }
 
-  // `fine` (stage-size strokes) adds detail; thick strokes (thumbnails, share image) stay solid shapes.
+  // Thick strokes (thumbnails, share image) drop the soft ramp bodies and the mug handle.
   function track(c, level, w, alpha) {
-    const fine = w <= 8;
     K = alpha;
-    level.skin.forEach((s, i) => drawRamp(c, s, i, level.segs[i], w, fine));
-    for (const p of level.props) drawProp(c, p, w, fine);
-    drawGoal(c, level.goal, level.segs.slice(-3), w, fine);
+    level.skin.forEach((s, i) => drawRamp(c, s, level.segs[i], w));
+    for (const p of level.props) drawProp(c, p, w);
+    drawGoal(c, level.goal, level.segs.slice(-3), w);
     c.globalAlpha = 1;
   }
   const thin = (arr) => arr.filter((_, k) => k % 6 === 0);
@@ -502,7 +443,7 @@
     { min: 50, lv: 1, name: 'Nice!' },
     { min: 0, lv: 0, name: 'Good start' },
   ];
-  const FX_COLORS = ['#3ef0ff', '#ff4fd8', '#5dff9a', '#ffe14f', '#e6fbff'];
+  const FX_COLORS = ['#7c8cff', '#ff6b9d', '#4ade9a', '#ffc857', '#f3f4ff'];
   const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const rnd = (a, b) => a + Math.random() * (b - a);
 
@@ -511,27 +452,29 @@
   const fxParts = [];
   let fxLoop = 0;
   function emit(run, spawn) {
-    const cv = $('fx'), c = cv.getContext('2d');
-    if (!fxLoop) { cv.width = innerWidth; cv.height = innerHeight; }
+    const cv = $('fx'), c = cv.getContext('2d'), dpr = dprNow();
+    if (!fxLoop) { cv.width = Math.round(innerWidth * dpr); cv.height = Math.round(innerHeight * dpr); c.setTransform(dpr, 0, 0, dpr, 0, 0); }
     spawn(fxParts);
     if (fxLoop) return;
     fxLoop = run;
     let last = performance.now();
     (function step(now) {
       const dt = Math.min(0.05, (now - last) / 1000); last = now;
-      c.clearRect(0, 0, cv.width, cv.height);
+      c.clearRect(0, 0, innerWidth, innerHeight);
       if (run !== runId) { fxParts.length = 0; fxLoop = 0; return; }
       for (let i = fxParts.length - 1; i >= 0; i--) {
         const p = fxParts[i];
         p.life -= dt;
-        if (p.life <= 0 || p.y > cv.height + 20) { fxParts.splice(i, 1); continue; }
+        if (p.life <= 0 || p.y > innerHeight + 20) { fxParts.splice(i, 1); continue; }
         const drag = Math.exp(-p.drag * dt);
         p.vx *= drag; p.vy = p.vy * drag + p.g * dt;
         p.x += p.vx * dt; p.y += p.vy * dt; p.ph += p.spin * dt;
         c.globalAlpha = Math.min(1, p.life / 0.3);
         c.fillStyle = p.color;
-        const w = p.flip ? Math.max(2, Math.round(p.s * Math.abs(Math.cos(p.ph)))) : p.s;
-        c.fillRect(Math.round(p.x), Math.round(p.y), w, p.s);
+        c.beginPath();
+        if (p.flip) c.ellipse(p.x, p.y, Math.max(1, p.s * 0.55 * Math.abs(Math.cos(p.ph))), p.s * 0.55, 0, 0, 7);
+        else c.arc(p.x, p.y, p.s / 2, 0, 7);
+        c.fill();
       }
       c.globalAlpha = 1;
       if (fxParts.length) requestAnimationFrame(step); else fxLoop = 0;
@@ -540,7 +483,7 @@
 
   const particle = (x, y, ang, sp, o) => Object.assign({
     x, y, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp, g: 300, drag: 1.5, life: rnd(0.7, 1.1),
-    s: 4 * Math.round(rnd(1, 2.5)), color: FX_COLORS[(Math.random() * FX_COLORS.length) | 0], ph: rnd(0, 6), spin: 0, flip: false,
+    s: rnd(4, 10), color: FX_COLORS[(Math.random() * FX_COLORS.length) | 0], ph: rnd(0, 6), spin: 0, flip: false,
   }, o);
 
   function sparkles(parts, x, y, n) {
@@ -552,7 +495,7 @@
     for (let i = 0; i < n; i++) {
       const left = i % 2 === 0, ang = left ? rnd(-1.45, -0.8) : rnd(-Math.PI + 0.8, -Math.PI + 1.45);
       parts.push(particle(left ? 0 : w, h, ang, rnd(h * 0.9, h * 1.5), {
-        g: 1300, drag: 1.1, life: rnd(1.6, 2.6), s: 4 * Math.round(rnd(1.5, 3)), spin: rnd(6, 14), flip: true,
+        g: 1300, drag: 1.1, life: rnd(1.6, 2.6), s: rnd(8, 14), spin: rnd(6, 14), flip: true,
       }));
     }
   }
@@ -601,7 +544,7 @@
         '</span><div class="meter"><i></i></div></div><div class="pc">0%</div>';
       rows.appendChild(row);
       const c = row.querySelector('canvas');
-      c.width = 112; c.height = 70;
+      c.width = Math.round(112 * dprNow()); c.height = Math.round(70 * dprNow());
       const x = c.getContext('2d');
       x.setTransform(c.width / W, 0, 0, c.width / W, 0, 0);
       drawThumb(x, i, 3.5);
@@ -619,45 +562,49 @@
   }
 
   // ---------- share image ----------
-  // Pixel fonts must be loaded before they can be drawn on a canvas.
-  const fontsReady = () => Promise.all(['40px ' + PIXEL, '40px ' + TERM].map((f) => document.fonts.load(f)));
+  function roundRect(c, x, y, w, h, r) {
+    c.beginPath(); c.moveTo(x + r, y);
+    c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r);
+    c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r);
+    c.closePath();
+  }
   function renderShare() {
     const cw = 1080, ch = 1920, pad = 64;
     const out = document.createElement('canvas');
     out.width = cw; out.height = ch;
     const c = out.getContext('2d');
-    c.fillStyle = BG; c.fillRect(0, 0, cw, ch);
-    c.strokeStyle = CYAN; c.lineWidth = 8; c.strokeRect(20, 20, cw - 40, ch - 40);
+    c.fillStyle = '#0f1226'; c.fillRect(0, 0, cw, ch);
+    roundRect(c, 24, 24, cw - 48, ch - 48, 56); c.fillStyle = '#181c3a'; c.fill();
 
     c.textBaseline = 'alphabetic';
-    c.textAlign = 'left'; c.fillStyle = PINK; c.font = '40px ' + PIXEL;
-    c.fillText('MARBOLIUM', pad + 4, 124);
-    c.fillStyle = CYAN; c.fillText('MARBOLIUM', pad, 120);
-    c.textAlign = 'right'; c.fillStyle = MUTE; c.font = '44px ' + TERM;
-    c.fillText(new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }), cw - pad, 118);
+    c.textAlign = 'left'; c.fillStyle = INK; c.font = '800 52px ' + FONT;
+    c.fillText('Marbolium', pad + 24 + 44, 124);
+    marble(c, { x: pad + 24 + 16, y: 106 }, false, 16);
+    c.textAlign = 'right'; c.fillStyle = MUTE; c.font = '600 40px ' + FONT;
+    c.fillText(new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }), cw - pad - 24, 122);
 
     const total = pct(avg()) + '%';
-    c.textAlign = 'center'; c.font = '168px ' + PIXEL;
-    c.fillStyle = PINK; c.fillText(total, cw / 2 + 8, 408);
-    c.fillStyle = INK; c.fillText(total, cw / 2, 400);
-    c.fillStyle = MUTE; c.font = '48px ' + TERM;
-    c.fillText('AVERAGE ACCURACY', cw / 2, 472);
+    c.textAlign = 'center'; c.fillStyle = INK; c.font = '800 200px ' + FONT;
+    c.fillText(total, cw / 2, 400);
+    c.fillStyle = MUTE; c.font = '600 44px ' + FONT;
+    c.fillText('Average accuracy', cw / 2, 468);
 
-    c.fillStyle = LINE; c.fillRect(pad, 504, cw - pad * 2, 4);
+    roundRect(c, pad + 24, 504, cw - (pad + 24) * 2, 4, 2); c.fillStyle = LINE; c.fill();
 
-    const tw = 360, th = 225, gap = 25;
+    const tw = 360, th = 225, gap = 25, x0 = pad + 24;
     results.forEach((g, i) => {
       const y = 536 + i * (th + gap);
-      c.save(); c.translate(pad, y); c.scale(tw / W, tw / W); drawThumb(c, i, 2.8); c.restore();
-      c.strokeStyle = CYAN; c.lineWidth = 4; c.strokeRect(pad - 2, y - 2, tw + 4, th + 4);
+      c.save(); roundRect(c, x0, y, tw, th, 28); c.clip();
+      c.translate(x0, y); c.scale(tw / W, tw / W); drawThumb(c, i, 2.8); c.restore();
+      roundRect(c, x0, y, tw, th, 28); c.strokeStyle = LINE; c.lineWidth = 3; c.stroke();
       c.textAlign = 'left';
-      c.fillStyle = MUTE; c.font = '44px ' + TERM; c.fillText('LEVEL ' + (i + 1), 488, y + 46);
-      c.fillStyle = INK; c.font = '40px ' + PIXEL; c.fillText(LEVELS[i].name.toUpperCase(), 488, y + 108);
-      c.fillStyle = TAG.g; c.font = '72px ' + PIXEL; c.fillText(pct(g.score) + '%', 488, y + 200);
+      c.fillStyle = MUTE; c.font = '600 38px ' + FONT; c.fillText('Level ' + (i + 1), 488 + 24, y + 50);
+      c.fillStyle = INK; c.font = '800 48px ' + FONT; c.fillText(LEVELS[i].name, 488 + 24, y + 112);
+      c.fillStyle = TAG.g; c.font = '800 80px ' + FONT; c.fillText(pct(g.score) + '%', 488 + 24, y + 200);
     });
 
-    c.textAlign = 'center'; c.fillStyle = MUTE; c.font = '44px ' + TERM;
-    c.fillText('CAN YOU BEAT IT?', cw / 2, ch - 56);
+    c.textAlign = 'center'; c.fillStyle = MUTE; c.font = '600 44px ' + FONT;
+    c.fillText('Can you beat it?', cw / 2, ch - 72);
     return out;
   }
 
@@ -683,7 +630,7 @@
   $('share').onclick = async function () {
     Sfx.click();
     const btn = this;
-    const blob = fontsReady().then(() => new Promise((res) => renderShare().toBlob(res, 'image/png')));
+    const blob = new Promise((res) => renderShare().toBlob(res, 'image/png'));
     try {
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
       flash(btn, 'Copied!');
@@ -698,7 +645,7 @@
   };
 
   const mute = $('mute');
-  const mset = () => { mute.textContent = Sfx.on ? 'SND ON' : 'SND OFF'; mute.classList.toggle('off', !Sfx.on); };
+  const mset = () => { mute.textContent = Sfx.on ? 'Sound on' : 'Sound off'; mute.classList.toggle('off', !Sfx.on); };
   mute.onclick = () => { Sfx.toggle(); mset(); };
   mset();
 
