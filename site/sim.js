@@ -111,9 +111,30 @@
     { name: 'Insane', preview: 0.6, vx: 80, ramps: 2, peg: 'field',   balls: BALLS, set: BIG, n: 7, clear: 24, fw: 340, extra: 3, hw: 22, exit: [170, 250], slope: [0.10, 0.20], minT: 5.5, minHits: 5 },
   ];
 
+  // The marble is a solid sphere (moment of inertia 2/5 m R^2) with spin `w` (rad/s, clockwise on screen) and angle `rot`.
+  // Contacts apply Coulomb friction at the touching point, so it spins up on landing, rolls without slipping on a ramp
+  // (accelerating at 5/7 of what a frictionless slide would) and kicks off props with the spin it carries.
+  const MU = 0.4;
+
   function create(level) {
     const s = level.start;
-    return { x: s.x, y: s.y, vx: s.vx, vy: s.vy, t: 0, rot: 0, rest: 0, hit: 0, peg: 0, done: false };   // peg: what the last hit was (0 track, 1 ball, 2 prop outline)
+    // It rolls in from the edge, so it already spins at the matching rate.
+    return { x: s.x, y: s.y, vx: s.vx, vy: s.vy, w: s.vx / R, t: 0, rot: 0, rest: 0, hit: 0, peg: 0, touch: 0, done: false };   // peg: what the last hit was (0 track, 1 ball, 2 prop outline)
+  }
+
+  // Resolve a contact whose surface normal (nx, ny) points at the marble. A hit faster than `thr` rebounds with factor `k0`.
+  function contact(b, nx, ny, k0, thr, kind) {
+    const vn = b.vx * nx + b.vy * ny;
+    if (vn >= 0) return;
+    if (-vn > b.hit) { b.hit = -vn; b.peg = kind; }
+    const jn = -(-vn < thr ? 1 : k0) * vn;       // normal impulse per unit mass
+    b.vx += jn * nx; b.vy += jn * ny;
+    // Friction opposes the slip of the contact point (centre velocity minus the surface speed of the spin) along the tangent.
+    const tx = -ny, ty = nx, cap = MU * jn;
+    const slip = b.vx * tx + b.vy * ty - b.w * R;
+    const jt = Math.max(-cap, Math.min(cap, -slip * (2 / 7)));   // 2/7 stops the slip exactly: 1/m + R^2/I = 7/(2m)
+    b.vx += jt * tx; b.vy += jt * ty;
+    b.w -= (2.5 * jt) / R;
   }
 
   function collide(b, cx, cy, rad, e) {
@@ -122,17 +143,12 @@
     if (d2 >= min * min) return;
     const d = Math.sqrt(d2) || 1e-6, nx = dx / d, ny = dy / d;
     b.x = cx + nx * min; b.y = cy + ny * min;
-    const vn = b.vx * nx + b.vy * ny;
-    if (vn < 0) {
-      if (-vn > b.hit) { b.hit = -vn; b.peg = 1; }
-      const k = Math.abs(vn) < 40 ? 1 : 1 + e;
-      b.vx -= k * vn * nx; b.vy -= k * vn * ny;
-    }
+    contact(b, nx, ny, 1 + e, 40, 1);
   }
 
   function step(b, level) {
     if (b.done) return;
-    b.hit = 0;
+    b.hit = 0; b.touch = 0;
     b.vy += G * DT;
     b.x += b.vx * DT; b.y += b.vy * DT;
     for (let i = 0; i < 2; i++) {
@@ -144,21 +160,17 @@
         const dx = b.x - px, dy = b.y - py, d2 = dx * dx + dy * dy;
         const min = R + 3;
         if (d2 >= min * min) continue;
+        b.touch = 1;   // touching a ramp or prop outline this step (drives the rolling sound)
         const d = Math.sqrt(d2) || 1e-6, nx = dx / d, ny = dy / d;
         b.x = px + nx * min; b.y = py + ny * min;
-        const vn = b.vx * nx + b.vy * ny;
-        if (vn < 0) {
-          if (-vn > b.hit) { b.hit = -vn; b.peg = solid ? 2 : 0; }
-          const k = Math.abs(vn) < 60 ? 1 : 1.4;
-          b.vx -= k * vn * nx; b.vy -= k * vn * ny;
-        }
+        contact(b, nx, ny, 1.4, 60, solid ? 2 : 0);
         // rolling resistance
         const f = 1 - 0.5 * DT;
-        b.vx *= f; b.vy *= f;
+        b.vx *= f; b.vy *= f; b.w *= f;
       }
       for (const p of level.pegs) collide(b, p.x, p.y, p.r, p.e);
     }
-    b.rot += (b.vx * DT) / R;
+    b.rot += b.w * DT;
     b.t += DT;
     const sp = Math.sqrt(b.vx * b.vx + b.vy * b.vy);
     b.rest = sp < 14 ? b.rest + DT : 0;
@@ -169,8 +181,8 @@
 
   // Full trace: [{t,x,y}] sampled every step.
   function trace(level) {
-    const b = create(level), pts = [{ t: 0, x: b.x, y: b.y, h: 0, k: 0 }];
-    while (!b.done) { step(b, level); pts.push({ t: b.t, x: b.x, y: b.y, h: b.hit, k: b.peg }); }
+    const b = create(level), pts = [{ t: 0, x: b.x, y: b.y, a: 0, h: 0, k: 0, c: 0 }];
+    while (!b.done) { step(b, level); pts.push({ t: b.t, x: b.x, y: b.y, a: b.rot, h: b.hit, k: b.peg, c: b.touch }); }
     return pts;
   }
 

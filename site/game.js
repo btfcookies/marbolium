@@ -4,7 +4,7 @@
   const today = new Date();
   const DAY = today.getFullYear() + '-' + (today.getMonth() + 1) + '-' + today.getDate();
   const LEVELS = Sim.dailyLevels(DAY);
-  const TOL = 9, NEAR = 28, STEP = 5, ERASE_R = 18;
+  const TOL = 9, NEAR = 28, STEP = 5, ERASE_R = 18, START_R = 55;
   const REVEAL_DELAY = 150, REVEAL_MS = 1800, REVEAL_HOLD = 450;
   // Blueprint palette: blue ink on pale drafting paper; only the graded line uses signal colours.
   const INK = '#173a73', MUTE = '#5d7ba6', LINE = '#b9cde6', BG = '#fbfdff';
@@ -36,11 +36,20 @@
     if (DEV) return;
     try { localStorage.setItem(DAY_KEY, JSON.stringify(results.map((g) => ({ pts: g.pts, tags: g.tags, score: g.score })))); } catch (e) {}
   }
+  // Storage is user-editable and survives code changes: only well-formed entries are trusted, and since a level
+  // cannot be skipped, restoring stops at the first bad one.
+  const wellFormed = (g) => !!g && Array.isArray(g.pts) && Array.isArray(g.tags) && g.pts.length > 1 && g.pts.length === g.tags.length &&
+    typeof g.score === 'number' && g.score >= 0 && g.score <= 1 &&
+    g.pts.every((p) => !!p && Number.isFinite(p.x) && Number.isFinite(p.y)) && g.tags.every((t) => typeof TAG[t] === 'string');
   function restoreResults() {
     if (DEV) return;
     try {
       const saved = JSON.parse(localStorage.getItem(DAY_KEY) || '[]');
-      if (Array.isArray(saved)) results.push(...saved.slice(0, LEVELS.length));
+      if (!Array.isArray(saved)) return;
+      for (const g of saved.slice(0, LEVELS.length)) {
+        if (!wellFormed(g)) break;
+        results.push({ pts: g.pts, tags: g.tags, score: g.score });
+      }
     } catch (e) {}
   }
   restoreResults();
@@ -50,6 +59,7 @@
     t0: 0,
     cur: [],
     drawing: false,
+    ptype: 'mouse',      // pointerType of the latest pointer: touch/pen get larger grab areas
     tool: 'draw',        // draw | erase
     hover: null,         // pointer position for the eraser ring
     guess: null,         // {pts, tags, score, t0}
@@ -106,11 +116,14 @@
   let scale = 1;   // CSS pixels per design unit (pointer mapping)
   function fit() {
     const cssW = cv.getBoundingClientRect().width;
+    if (!cssW) return;
     cv.width = Math.round(cssW * dprNow()); cv.height = Math.round(cssW * dprNow() * H / W);
     scale = cssW / W;
     ctx.setTransform(cv.width / W, 0, 0, cv.width / W, 0, 0);
   }
   addEventListener('resize', fit);
+  // The canvas also changes size without a window resize (rotation settling, browser chrome sliding away, layout swaps).
+  if (window.ResizeObserver) new ResizeObserver(fit).observe(cv);
 
   // ---------- state ----------
   const marbleAt = (i) => trace[Math.min(i, trace.length - 1)];
@@ -120,9 +133,19 @@
       if (trace[k].h > 90) Sfx.bounce(trace[k].h, trace[k].k);
     }
   }
+  // Rolling hush: speed (px/s) of the marble at step i, weighted by how much of the last few steps it spent touching a surface.
+  function rollSpeed(i) {
+    const j = Math.max(0, i - 4);
+    if (i <= j) return 0;
+    let c = 0;
+    for (let k = Math.max(1, i - 7); k <= i; k++) c += trace[k].c;
+    const a = trace[j], b = trace[i];
+    return (c / 8) * Math.hypot(b.x - a.x, b.y - a.y) / ((i - j) * DT);
+  }
   let lastI = 0, lastTick = 0, lastTickAt = 0;
   function setPhase(p) {
     S.phase = p; S.t0 = performance.now(); lastI = 0; lastTick = 0; lastTickAt = 0;
+    S.drawing = false; activeId = null;   // a finger still down (e.g. while another taps Roll) no longer draws
     S.popped = false; $('hint').classList.remove('pop');
     ui();
   }
@@ -131,7 +154,7 @@
   function load(i) {
     li = i;
     ({ lv, trace, iPrev, truth } = D[i]);
-    S.guess = null; S.cur = [];
+    S.guess = null; S.cur = []; S.drawing = false; activeId = null;
     $('lname').textContent = 'Level ' + (i + 1) + ' \u00b7 ' + lv.name;
     dots.forEach((d, k) => { d.className = k < i ? 'done' : k === i ? 'cur' : ''; });
   }
@@ -151,7 +174,7 @@
     const hint = $('hint');
     hint.classList.toggle('score', done || p === 'reveal');
     if (p === 'preview') hint.textContent = 'Watch\u2026';
-    else if (p === 'draw') hint.textContent = S.tool === 'erase' ? 'Drag along your line to erase' : S.cur.length > 1 ? 'Keep drawing, or lift and continue' : 'Draw from the marble';
+    else if (p === 'draw') hint.textContent = S.tool === 'erase' ? 'Drag along your line to erase': 'Draw your prediction';
     else if (p === 'reveal') hint.textContent = '0%';   // frame() counts it up
     else if (done) hint.textContent = pct(S.guess.score) + '%';
     else hint.textContent = '';
@@ -162,11 +185,16 @@
     const r = cv.getBoundingClientRect();
     return { x: (e.clientX - r.left) / scale, y: (e.clientY - r.top) / scale };
   }
+  // Fingers are fatter than cursors and the board shrinks on a phone, so the grab areas are floored in screen pixels.
+  let activeId = null;   // the one pointer (finger, pen or mouse) currently drawing; any other is ignored
+  const fingered = () => S.ptype !== 'mouse';
+  const eraseR = () => (fingered() ? Math.max(ERASE_R, 24 / scale) : ERASE_R);
+  const startR = () => (fingered() ? Math.max(START_R, 44 / scale) : START_R);
   // Eraser rewinds the line: it drops everything after the last point under the brush,
   // so the remainder is always one connected path from the marble.
   function erase(p) {
     for (let i = S.cur.length - 1; i >= 0; i--) {
-      if (Math.hypot(p.x - S.cur[i].x, p.y - S.cur[i].y) <= ERASE_R) {
+      if (Math.hypot(p.x - S.cur[i].x, p.y - S.cur[i].y) <= eraseR()) {
         S.cur.length = i;
         if (S.cur.length < 2) S.cur = [];
         ui();
@@ -179,58 +207,77 @@
     if (Math.hypot(p.x - l.x, p.y - l.y) > 3) { S.cur.push(p); ui(); }
   }
   cv.addEventListener('pointerdown', (e) => {
-    if (S.phase !== 'draw') return;
+    if (S.phase !== 'draw' || activeId !== null) return;
+    S.ptype = e.pointerType;
     const p = pos(e);
     S.hover = p;
-    if (S.tool === 'erase') {
-      cv.setPointerCapture(e.pointerId);
-      S.drawing = 'erase'; erase(p);
-      return;
-    }
+    const grab = (mode) => {
+      try { cv.setPointerCapture(e.pointerId); } catch (err) {}
+      activeId = e.pointerId; S.drawing = mode;
+    };
+    if (S.tool === 'erase') { grab('erase'); erase(p); return; }
     if (S.cur.length > 1) {
       // Lift-and-continue: wherever you press, the stroke links on from the end of the existing line.
-      cv.setPointerCapture(e.pointerId);
-      S.drawing = true; extend(p);
+      grab(true); extend(p);
       return;
     }
     const m = marbleAt(iPrev);
-    if (Math.hypot(p.x - m.x, p.y - m.y) > 55) { $('hint').textContent = 'Start at the marble'; return; }
-    cv.setPointerCapture(e.pointerId);
+    if (Math.hypot(p.x - m.x, p.y - m.y) > startR()) { $('hint').textContent = 'Start at the marble'; return; }
+    grab(true);
     S.cur = [{ x: m.x, y: m.y }, p];
-    S.drawing = true; ui();
+    ui();
   });
   cv.addEventListener('pointermove', (e) => {
-    const p = pos(e);
-    S.hover = p;
-    if (!S.drawing) return;
-    if (S.drawing === 'erase') erase(p); else extend(p);
+    if (S.drawing && e.pointerId !== activeId) return;   // a second finger must not steer the stroke
+    S.ptype = e.pointerType;
+    S.hover = pos(e);
+    if (!S.drawing || S.phase !== 'draw') return;
+    // Fast swipes arrive as one event per frame; the coalesced ones fill in the samples in between.
+    const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
+    for (const ev of evs.length ? evs : [e]) {
+      const p = pos(ev);
+      if (S.drawing === 'erase') erase(p); else extend(p);
+    }
   });
-  const up = (e) => { S.drawing = false; if (e.pointerType !== 'mouse') S.hover = null; };
-  cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+  const up = (e) => {
+    if (e.pointerId !== activeId) return;
+    activeId = null; S.drawing = false;
+    if (e.pointerType !== 'mouse') S.hover = null;
+  };
+  cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up); cv.addEventListener('lostpointercapture', up);
   cv.addEventListener('pointerleave', () => { if (!S.drawing) S.hover = null; });
+  cv.addEventListener('contextmenu', (e) => e.preventDefault());   // long-press on a phone must not open a menu mid-stroke
 
   function start() { S.autoResults = false; load(results.length); setPhase('preview'); }
+
+  // The game clock stops while the help card is open or the page is hidden (phone locked, app switched):
+  // the frame loop reads the frozen time, and releasing the last hold shifts the phase clocks by the time lost.
+  const holds = new Set();
+  let heldAt = 0;
+  function hold(why) { if (!holds.size) heldAt = performance.now(); holds.add(why); }
+  function release(why) {
+    if (!holds.delete(why) || holds.size) return;
+    const dt = performance.now() - heldAt;
+    S.t0 += dt; if (S.guess) S.guess.t0 += dt;
+  }
+  document.addEventListener('visibilitychange', () => { if (document.hidden) hold('hidden'); else release('hidden'); });
+  if (document.hidden) hold('hidden');
 
   // Instructions open automatically on the very first visit only; the "?" button reopens them any time.
   const SEEN_KEY = 'marbolium:seen';
   const intro = $('intro'), play = $('play');
-  let helpAt = 0;   // timestamp while the card is reopened mid-game (the game clock is paused meanwhile)
   function openHelp() {
     if (intro.classList.contains('on')) return;
-    helpAt = performance.now(); play.textContent = 'Got it'; intro.classList.add('on'); play.focus();
+    hold('help'); play.textContent = 'Got it'; intro.classList.add('on'); play.focus();
   }
-  function closeHelp() {
-    const dt = performance.now() - helpAt;
-    S.t0 += dt; if (S.guess) S.guess.t0 += dt;
-    helpAt = 0; intro.classList.remove('on');
-  }
+  function closeHelp() { intro.classList.remove('on'); release('help'); }
   play.onclick = () => {
     Sfx.unlock(); Sfx.click();
-    if (helpAt) { closeHelp(); return; }
+    if (holds.has('help')) { closeHelp(); return; }
     intro.classList.remove('on'); start();
   };
   $('help').onclick = () => { Sfx.click(); openHelp(); };
-  addEventListener('keydown', (e) => { if (e.key === 'Escape' && helpAt) closeHelp(); });
+  addEventListener('keydown', (e) => { if (e.key === 'Escape' && holds.has('help')) closeHelp(); });
   $('replay').onclick = () => {
     Sfx.click();
     if (S.phase === 'over') { setPhase('replay'); return; }
@@ -245,7 +292,7 @@
     else openResults();
   };
   $('roll').onclick = () => {
-    Sfx.roll();
+    Sfx.launch();
     const g = grade(S.cur);
     g.t0 = performance.now();
     S.guess = results[li] = g; S.cur = [];
@@ -359,9 +406,17 @@
     const poly = circ(p.x, p.y, r, 20);
     c.save(); outline(c, poly); c.clip();
     c.fillStyle = '#f8fbff'; c.fill();
+    // The hatching and three curled blue vanes turn with the marble (p.a, radians clockwise); the highlight stays put with the light.
+    c.save(); c.translate(p.x, p.y); c.rotate(p.a || 0);
     c.strokeStyle = pen(c, GRAPH); c.lineCap = 'butt'; c.lineWidth = Math.max(1, r / 9);
-    c.globalAlpha = 0.85; hatchLines(c, p.x - r, p.y - r, p.x + r, p.y + r, r * 0.32, 1); c.stroke();
-    c.globalAlpha = 0.7; hatchLines(c, p.x - r, p.y - r, p.x + r, p.y + r, r * 0.32, -1); c.stroke();
+    c.globalAlpha = 0.85; hatchLines(c, -r, -r, r, r, r * 0.32, 1); c.stroke();
+    c.globalAlpha = 0.7; hatchLines(c, -r, -r, r, r, r * 0.32, -1); c.stroke();
+    c.strokeStyle = pen(c, ACCENT); c.lineCap = 'round'; c.lineWidth = r * 0.3; c.globalAlpha = 0.9;
+    for (let k = 0; k < 3; k++) {
+      c.rotate(2 * Math.PI / 3);
+      c.beginPath(); c.moveTo(r * 0.08, 0); c.bezierCurveTo(r * 0.4, -r * 0.55, r * 0.9, -r * 0.4, r * 1.1, 0); c.stroke();
+    }
+    c.restore();
     const g = c.createRadialGradient(p.x - r * 0.35, p.y - r * 0.4, 0, p.x - r * 0.35, p.y - r * 0.4, r * 0.55);
     g.addColorStop(0, 'rgba(251,253,255,1)'); g.addColorStop(1, 'rgba(251,253,255,0)');
     c.globalAlpha = 1; c.fillStyle = g; c.fillRect(p.x - r, p.y - r, 2 * r, 2 * r);
@@ -465,6 +520,7 @@
   const DASH = [8, 6];   // the true path is drawn dashed, like a hidden edge on a drawing
 
   function frame(now) {
+    if (holds.size) now = heldAt;
     ctx.clearRect(0, 0, W, H);
     track(ctx, lv, 6, 1);
     const m15 = marbleAt(iPrev);
@@ -474,10 +530,12 @@
     } else if (S.phase === 'preview') {
       const i = Math.max(0, Math.min(iPrev, Math.floor((now - S.t0) / 1000 / DT)));
       bumps(lastI, i); lastI = i;
+      Sfx.rolling(holds.size ? 0 : rollSpeed(i));
       line(ctx, thin(trace.slice(0, i + 1)), INK, 2, 0.45, DASH);
       marble(ctx, marbleAt(i));
       if (i >= iPrev) setPhase('draw');
     } else if (S.phase === 'draw' || S.phase === 'reveal') {
+      Sfx.hush();
       line(ctx, thin(trace.slice(0, iPrev + 1)), INK, 2, 0.45, DASH);
       let upto = 1e9;
       if (S.phase === 'reveal') {
@@ -495,12 +553,13 @@
       marble(ctx, m15, S.phase === 'draw' && S.cur.length < 2);
       if (S.phase === 'draw' && S.tool === 'erase' && S.hover) {
         ctx.strokeStyle = INK; ctx.globalAlpha = 0.5; ctx.lineWidth = 1.5;
-        ctx.beginPath(); ctx.arc(S.hover.x, S.hover.y, ERASE_R, 0, 7); ctx.stroke(); ctx.globalAlpha = 1;
+        ctx.beginPath(); ctx.arc(S.hover.x, S.hover.y, eraseR(), 0, 7); ctx.stroke(); ctx.globalAlpha = 1;
       }
     } else {
       const over = S.phase === 'over';
       const i = over ? trace.length - 1 : Math.max(0, Math.min(trace.length - 1, Math.floor((now - S.t0) / 1000 / DT)));
       if (!over) { bumps(lastI, i); lastI = i; }
+      if (over) Sfx.hush(); else Sfx.rolling(holds.size ? 0 : rollSpeed(i));
       tagged(ctx, S.guess, 1e9, 0.45);
       line(ctx, thin(trace.slice(0, i + 1)).concat(over ? [trace[i]] : []), INK, 3, 0.75, DASH);
       marble(ctx, marbleAt(i));
@@ -740,6 +799,19 @@
     Sfx.click();
     const btn = this;
     const blob = new Promise((res) => renderShare().toBlob(res, 'image/png'));
+    // Phones: hand the image to the system share sheet (messages, socials, save to photos).
+    if (matchMedia('(pointer:coarse)').matches && navigator.share && navigator.canShare) {
+      try {
+        const file = new File([await blob], 'marbolium-results.png', { type: 'image/png' });
+        if (navigator.canShare({ files: [file] })) {
+          await navigator.share({ files: [file], title: 'Marbolium', text: 'I scored ' + pct(avg()) + '% on today\u2019s Marbolium. Can you beat it?' });
+          flash(btn, 'Shared');
+          return;
+        }
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;   // the player closed the sheet: not a failure, no fallback
+      }
+    }
     try {
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
       flash(btn, 'Copied!');

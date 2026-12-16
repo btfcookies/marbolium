@@ -3,3 +3,8 @@
 .DS_Store
 node_modules
 .env*
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/
+test-results
+playwright-report
